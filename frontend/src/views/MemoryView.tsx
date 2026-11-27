@@ -487,7 +487,16 @@ function VoiceSettings({ onToast, onVoiceChanged }: MemoryViewProps) {
               disabled={saving} onClick={() => { if (!active) void save({ kokoro_voice: voice.id }, `Voice set to ${voice.name}`); }}>
               <span>
                 <strong>{voice.name}</strong>
-                <span className="gxv-wrap gxv-caption"><span className="gxv-mono">{voice.id}</span><span className="gxv-badge">{[voice.accent, voice.gender].filter(Boolean).join(' · ')}</span></span>
+                <span className="gxv-wrap gxv-caption">
+                  <span className="gxv-mono">{voice.id.includes(',')
+                    ? voice.id.split(',').map(part => {
+                        const [vid, w] = part.split(':');
+                        const label = vid.includes('_') ? vid.slice(3).replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : vid;
+                        return w ? `${label} ${w}%` : label;
+                      }).join(' · ')
+                    : voice.id}</span>
+                  <span className="gxv-badge">{[voice.accent, voice.gender].filter(Boolean).join(' · ')}</span>
+                </span>
               </span>
               <span className="gxv-radio">{active && <Check size={15} />}</span>
             </button>

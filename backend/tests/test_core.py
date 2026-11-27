@@ -423,7 +423,7 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status["fol"]["courses_count"], 1)
         self.assertEqual(status["knowledge"], {"facts_count": 1, "turns_count": 0})
         self.assertTrue(status["searxng"]["reachable"])
-        self.assertEqual((await (await self.client.get("/api/voices", headers=self.bearer)).json())["current"], "bm_george")
+        self.assertEqual((await (await self.client.get("/api/voices", headers=self.bearer)).json())["current"], "am_michael:55,bm_george:30,bm_lewis:15")
         response = await self.client.post("/api/tts", json={"text": "hi"}, headers=self.bearer)
         self.assertEqual(response.content_type, "audio/wav")
         self.assertEqual(await response.read(), b"RIFF")

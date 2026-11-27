@@ -27,7 +27,7 @@ DEFAULT_PERSONA = (
 )
 
 DEFAULT_SETTINGS = {
-    "kokoro_voice": "bm_george",
+    "kokoro_voice": "am_michael:55,bm_george:30,bm_lewis:15",
     "kokoro_speed": 1.0,
     "auto_speak": True,
     "persona": DEFAULT_PERSONA,

@@ -116,7 +116,8 @@ class KokoroTests(unittest.IsolatedAsyncioTestCase):
             tts = KokoroTTS(model_dir)
             self.assertFalse(tts.is_ready())
             self.assertFalse(tts.model_files_present())
-            self.assertEqual(tts.list_voices()[0]["id"], "bm_george")
+            self.assertEqual(tts.list_voices()[0]["id"], "am_michael:55,bm_george:30,bm_lewis:15")
+            self.assertEqual(tts.list_voices()[1]["id"], "af_heart:50,bf_emma:35,af_nova:15")
             constructor.assert_not_called()
             (model_dir / "kokoro-v1.0.onnx").touch()
             (model_dir / "voices-v1.0.bin").touch()
@@ -145,7 +146,9 @@ class KokoroTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((kwargs["lang"], kwargs["speed"]), ("en-us", 0.6))
             np.testing.assert_allclose(kwargs["voice"], [5.8, 7.8])
             await tts.synthesize("Hello", "unknown")
-            engine.create.assert_called_with("Hello", voice="bm_george", speed=1.0, lang="en-gb")
+            args, kwargs = engine.create.call_args
+            self.assertEqual((args, kwargs["speed"], kwargs["lang"]), (("Hello",), 1.0, "en-gb"))
+            np.testing.assert_allclose(kwargs["voice"], [2.0, 4.0])
 
 
 class WhisperTests(unittest.IsolatedAsyncioTestCase):

@@ -18,6 +18,12 @@ if TYPE_CHECKING:
 _ACCENTS = {"a": "American", "b": "British"}
 _LANGUAGES = {"a": "en-us", "b": "en-gb"}
 _GENDERS = {"f": "female", "m": "male"}
+DEFAULT_MALE_BLEND = "am_michael:55,bm_george:30,bm_lewis:15"
+DEFAULT_FEMALE_BLEND = "af_heart:50,bf_emma:35,af_nova:15"
+_PRESET_BLENDS = (
+    {"id": DEFAULT_MALE_BLEND, "name": "GXBrain Male", "accent": "Blended", "gender": "male"},
+    {"id": DEFAULT_FEMALE_BLEND, "name": "GXBrain Female", "accent": "Blended", "gender": "female"},
+)
 _FAVORITES = (
     "bm_george", "af_heart", "am_michael", "bf_emma", "bm_lewis", "af_nova", "af_sky", "bm_daniel",
 )
@@ -58,7 +64,7 @@ def clean_speech_text(text: str) -> str:
 
 
 class KokoroTTS:
-    def __init__(self, model_dir: Path, default_voice: str = "bm_george", threads: int = 4):
+    def __init__(self, model_dir: Path, default_voice: str = DEFAULT_MALE_BLEND, threads: int = 4):
         int8_path = model_dir / "kokoro-v1.0.int8.onnx"
         fp32_path = model_dir / "kokoro-v1.0.onnx"
         self.model_path = int8_path if int8_path.is_file() else fp32_path
@@ -100,7 +106,7 @@ class KokoroTTS:
                 pass
             self._kokoro = kokoro
             try:
-                kokoro.create("Hi.", voice=self.default_voice, speed=1.0, lang=_LANGUAGES.get(self.default_voice[:1], "en-us"))
+                self._synthesize("Hi.", self.default_voice, 1.0)
             except Exception:
                 pass
 
@@ -111,6 +117,12 @@ class KokoroTTS:
     def list_voices(self) -> list[dict]:
         kokoro = self._kokoro
         ids = kokoro.get_voices() if kokoro is not None else _FALLBACK_VOICES
+        known = {voice for voice in ids if _ENGLISH_VOICE.fullmatch(voice)}
+        presets = [
+            preset.copy()
+            for preset in _PRESET_BLENDS
+            if all(part.partition(":")[0].strip() in known for part in preset["id"].split(","))
+        ]
         voices = [
             {
                 "id": voice,
@@ -120,9 +132,10 @@ class KokoroTTS:
             }
             for voice in ids if _ENGLISH_VOICE.fullmatch(voice)
         ]
-        return sorted(voices, key=lambda voice: (
+        ordered = sorted(voices, key=lambda voice: (
             _FAVORITE_ORDER.get(voice["id"], len(_FAVORITE_ORDER)), voice["accent"], voice["name"], voice["id"],
         ))
+        return presets + ordered
 
     def _synthesize(self, text: str, voice: str, speed: float) -> bytes:
         kokoro = self._kokoro
