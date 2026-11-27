@@ -13,6 +13,7 @@ dependencies = [
     "faster-whisper>=1.1",
     "kokoro-onnx>=0.4",
     "numpy>=1.26",
+    "pypdf>=5.0",
 ]
 
 [project.optional-dependencies]

@@ -1,7 +1,10 @@
 """FanshaweOnline snapshot queries and live topic content via its companion API."""
 from __future__ import annotations
 
+import base64
+import io
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -91,6 +94,30 @@ def _date(value) -> datetime | None:
     except ValueError:
         return None
     return parsed.astimezone(timezone.utc)
+
+
+def _extract_pdf_text(data_url: str | None) -> str:
+    if not isinstance(data_url, str) or ";base64," not in data_url:
+        return ""
+    try:
+        from pypdf import PdfReader
+    except ImportError:
+        return ""
+    try:
+        raw = base64.b64decode(data_url.split(";base64,", 1)[1], validate=False)
+        reader = PdfReader(io.BytesIO(raw))
+        parts = []
+        total = 0
+        for idx, page in enumerate(reader.pages[:40]):
+            page_text = " ".join((page.extract_text() or "").split())
+            if page_text:
+                parts.append(f"[Page {idx + 1}] {page_text}")
+                total += len(page_text)
+                if total >= _MAX_TOPIC_TEXT:
+                    break
+        return "\n".join(parts)
+    except Exception:
+        return ""
 
 
 def _plain(value) -> str:
@@ -252,10 +279,20 @@ class FolClient:
         if course is None or not course.strip():
             return courses
         match = course.strip().casefold()
+        compact = re.sub(r"[^a-z0-9]", "", match)
         keys = ("id", "code", "name")
-        exact = [row for row in courses if any(str(row.get(key, "")).casefold() == match for key in keys)]
-        return exact or [row for row in courses
-                         if any(match in str(row.get(key, "")).casefold() for key in ("code", "name"))]
+        exact = [row for row in courses if any(
+            str(row.get(key, "")).casefold() == match
+            or (compact and re.sub(r"[^a-z0-9]", "", str(row.get(key, "")).casefold()) == compact)
+            for key in keys
+        )]
+        if exact:
+            return exact
+        return [row for row in courses if any(
+            match in str(row.get(key, "")).casefold()
+            or (compact and compact in re.sub(r"[^a-z0-9]", "", str(row.get(key, "")).casefold()))
+            for key in ("code", "name")
+        )]
 
     @classmethod
     def _rows(cls, snapshot: dict, key: str, course: str | None) -> list[dict]:
@@ -415,6 +452,8 @@ class FolClient:
             raise ToolError("FOL couldn't load the live topic content.") from exc
         text = _plain(payload.get("html")) or payload.get("text") or ""
         kind = payload.get("kind") or "unsupported"
+        if not text and kind == "pdf":
+            text = _extract_pdf_text(payload.get("dataUrl"))
         if not text:
             metadata = [value for key in ("fileName", "mimeType") if (value := payload.get(key))]
             text = " · ".join(metadata) or _plain(topic.get("descriptionHtml"))
