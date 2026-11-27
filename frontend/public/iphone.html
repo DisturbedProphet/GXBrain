@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>GXBrain · iPhone 11 Preview</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 13px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      color: #f7edf0;
+      background: #090406;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      display: grid;
+      grid-template-rows: auto minmax(0, 1fr);
+      height: 100vh;
+      height: 100dvh;
+      margin: 0;
+      padding: 12px;
+      overflow: hidden;
+      background: radial-gradient(ellipse at 50% 75%, #36101e, #090406 75%);
+    }
+
+    .toolbar {
+      z-index: 1;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      justify-self: center;
+      gap: 8px;
+      max-width: 100%;
+      padding: 8px;
+      border: 1px solid #ffffff24;
+      border-radius: 17px;
+      background: linear-gradient(180deg, #ffffff12, transparent), #25111bd9;
+      box-shadow: 0 10px 35px #0006, inset 0 1px #ffffff14;
+    }
+
+    .device-label {
+      padding: 6px 10px;
+      border: 1px solid #ff335256;
+      border-radius: 999px;
+      background: #e3183726;
+      color: #ffc3ce;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+
+    .control {
+      display: inline-flex;
+      align-items: center;
+      min-height: 31px;
+      padding: 4px 9px;
+      border: 1px solid #ffffff20;
+      border-radius: 8px;
+      color: inherit;
+      background: #ffffff0a;
+      font: inherit;
+      text-decoration: none;
+      cursor: pointer;
+    }
+
+    .control:hover { background: #ffffff18; }
+    .control:focus-visible { outline: 2px solid #ff3352; outline-offset: 2px; }
+
+    .stage {
+      display: grid;
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+      place-items: center;
+      overflow: hidden;
+    }
+
+    .device-size { position: relative; }
+
+    .device {
+      --bezel: 14px;
+      position: absolute;
+      inset: 0 auto auto 0;
+      padding: var(--bezel);
+      border-radius: 58px;
+      background: linear-gradient(140deg, #626269 0%, #212126 18%, #42424a 54%, #101014 78%, #4b4b53 100%);
+      box-shadow:
+        inset 0 0 0 1px #ffffff34,
+        inset 0 0 0 4px #070709,
+        inset 0 0 0 6px #34343a,
+        0 22px 48px #000a;
+      transform-origin: top left;
+    }
+
+    .device::before,
+    .device::after {
+      content: "";
+      position: absolute;
+      width: 3px;
+      border-radius: 2px;
+      background: linear-gradient(90deg, #54545b, #18181c);
+    }
+
+    .device::before {
+      top: 141px;
+      left: -2px;
+      height: 27px;
+      box-shadow: 0 54px #303036, 0 87px #303036;
+    }
+
+    .device::after {
+      top: 192px;
+      right: -2px;
+      height: 66px;
+    }
+
+    .screen {
+      position: relative;
+      width: 414px;
+      height: 896px;
+      overflow: hidden;
+      border-radius: 44px;
+      background: #090406;
+      box-shadow: 0 0 0 3px #08080a;
+    }
+
+    iframe {
+      display: block;
+      width: 414px;
+      height: 896px;
+      border: 0;
+      background: #090406;
+    }
+
+    .hardware {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
+
+    .notch {
+      position: absolute;
+      top: 0;
+      left: 50%;
+      display: grid;
+      place-items: center;
+      width: 218px;
+      height: 34px;
+      border-radius: 0 0 27px 27px;
+      background: #050506;
+      transform: translateX(-50%);
+    }
+
+    .notch::before,
+    .notch::after {
+      content: "";
+      position: absolute;
+      top: 0;
+      width: 10px;
+      height: 10px;
+    }
+
+    .notch::before {
+      right: calc(100% - 1px);
+      border-top-right-radius: 10px;
+      box-shadow: 4px -4px #050506;
+    }
+
+    .notch::after {
+      left: calc(100% - 1px);
+      border-top-left-radius: 10px;
+      box-shadow: -4px -4px #050506;
+    }
+
+    .speaker {
+      width: 58px;
+      height: 6px;
+      border: 1px solid #28282b;
+      border-radius: 5px;
+      background: repeating-linear-gradient(90deg, #0e0e11 0 1px, #232327 1px 2px);
+    }
+
+    .camera {
+      position: absolute;
+      top: 12px;
+      left: 151px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: radial-gradient(circle at 40% 38%, #394970, #111727 36%, #08080b 70%);
+      box-shadow: 0 0 0 1px #1b1b20;
+    }
+
+    .clock,
+    .status-icons {
+      position: absolute;
+      top: 12px;
+      height: 18px;
+      color: #fff;
+    }
+
+    .clock {
+      left: 34px;
+      font-size: 15px;
+      font-weight: 700;
+      line-height: 18px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .status-icons { right: 24px; display: flex; align-items: center; gap: 5px; }
+
+    .signal { display: flex; align-items: flex-end; gap: 2px; }
+    .signal i { width: 3px; height: 4px; border-radius: 1px; background: currentColor; }
+    .signal i:nth-child(2) { height: 6px; }
+    .signal i:nth-child(3) { height: 8px; }
+    .signal i:nth-child(4) { height: 10px; }
+
+    .wifi {
+      position: relative;
+      width: 16px;
+      height: 12px;
+      border: 2px solid transparent;
+      border-top-color: currentColor;
+      border-radius: 50%;
+    }
+
+    .wifi::before,
+    .wifi::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      transform: translateX(-50%);
+    }
+
+    .wifi::before {
+      top: 2px;
+      width: 10px;
+      height: 7px;
+      border: 2px solid transparent;
+      border-top-color: currentColor;
+      border-radius: 50%;
+    }
+
+    .wifi::after {
+      top: 6px;
+      width: 4px;
+      height: 3px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+
+    .battery {
+      position: relative;
+      width: 23px;
+      height: 11px;
+      padding: 1.5px;
+      border: 1px solid #ffffff80;
+      border-radius: 3px;
+    }
+
+    .battery::before { content: ""; display: block; width: 100%; height: 100%; border-radius: 1px; background: currentColor; }
+    .battery::after { content: ""; position: absolute; top: 3px; right: -3px; width: 1.5px; height: 3px; border-radius: 1px; background: #ffffff80; }
+
+    .home-indicator {
+      position: absolute;
+      bottom: 8px;
+      left: 50%;
+      width: 134px;
+      height: 5px;
+      border-radius: 999px;
+      background: #ffffffda;
+      transform: translateX(-50%);
+    }
+
+    .device.is-clean {
+      --bezel: 0px;
+      border-radius: 0;
+      background: none;
+      box-shadow: none;
+    }
+
+    .device.is-clean .screen { border-radius: 0; box-shadow: none; }
+    .device.is-clean .hardware,
+    .device.is-clean::before,
+    .device.is-clean::after { display: none; }
+  </style>
+</head>
+<body>
+  <header class="toolbar" aria-label="iPhone preview controls">
+    <span class="device-label">iPhone 11 · 414 × 896 (9:19.5) <span id="actual-scale" style="opacity:0.75;font-weight:500"></span></span>
+    <select id="scale" class="control" aria-label="Preview scale" title="Scale is capped to fit the window">
+      <option value="auto">Auto Fit</option>
+      <option value="0.75">75%</option>
+      <option value="0.9">90%</option>
+      <option value="1">100%</option>
+    </select>
+    <select id="frame-mode" class="control" aria-label="Device frame">
+      <option value="device">Device Frame</option>
+      <option value="clean">Clean Viewport</option>
+    </select>
+    <button type="button" id="reload" class="control" title="Reload preview (R)" aria-keyshortcuts="R">Reload</button>
+    <a id="full-tab" class="control" target="_blank" rel="noopener noreferrer">Open Full Tab</a>
+  </header>
+  <main class="stage">
+    <div class="device-size">
+      <div class="device">
+        <div class="screen">
+          <iframe allow="microphone; autoplay" title="GXBrain in a 414 × 896 viewport" width="414" height="896"></iframe>
+          <div class="hardware" aria-hidden="true">
+            <time class="clock"></time>
+            <div class="notch"><span class="speaker"></span><span class="camera"></span></div>
+            <div class="status-icons">
+              <span class="signal"><i></i><i></i><i></i><i></i></span>
+              <span class="wifi"></span>
+              <span class="battery"></span>
+            </div>
+            <span class="home-indicator"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </main>
+  <script>
+    const stage = document.querySelector('.stage');
+    const deviceSize = document.querySelector('.device-size');
+    const device = document.querySelector('.device');
+    const frame = document.querySelector('iframe');
+    const scaleSelect = document.querySelector('#scale');
+    const actualScale = document.querySelector('#actual-scale');
+    const frameMode = document.querySelector('#frame-mode');
+    const clock = document.querySelector('.clock');
+    const clockFormat = new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit', hour12: true });
+
+    const cleanUrl = new URL('/', window.location.href);
+    cleanUrl.search = window.location.search;
+    cleanUrl.hash = window.location.hash;
+    cleanUrl.searchParams.delete('iphone11');
+    document.querySelector('#full-tab').href = cleanUrl.href;
+
+    function getFrameHref() {
+      const target = new URL(cleanUrl.href);
+      if (frameMode.value !== 'clean') {
+        target.searchParams.set('iphone11', '1');
+      }
+      return target.href;
+    }
+
+    function fitDevice() {
+      const width = device.offsetWidth;
+      const height = device.offsetHeight;
+      const limit = scaleSelect.value === 'auto' ? 1 : Number(scaleSelect.value);
+      const fit = Math.min((stage.clientWidth - 24) / width, (stage.clientHeight - 28) / height);
+      const scale = Math.max(0, Math.min(limit, fit));
+      device.style.transform = 'scale(' + scale + ')';
+      deviceSize.style.width = width * scale + 'px';
+      deviceSize.style.height = height * scale + 'px';
+      if (actualScale) {
+        actualScale.textContent = '· ' + Math.round(scale * 100) + '%';
+      }
+    }
+
+    function syncClock() {
+      const now = new Date();
+      const parts = clockFormat.formatToParts(now);
+      clock.textContent = parts.find((part) => part.type === 'hour').value + ':' +
+        parts.find((part) => part.type === 'minute').value;
+      clock.dateTime = now.toISOString();
+    }
+
+    function reload() {
+      frame.src = getFrameHref();
+    }
+
+    function reloadOnShortcut(event) {
+      if (event.key.toLowerCase() !== 'r' || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat) return;
+      const target = event.target;
+      if (target?.isContentEditable || target?.closest?.('input, textarea, select')) return;
+      event.preventDefault();
+      reload();
+    }
+
+    scaleSelect.addEventListener('change', fitDevice);
+    frameMode.addEventListener('change', () => {
+      const isClean = frameMode.value === 'clean';
+      device.classList.toggle('is-clean', isClean);
+      reload();
+      fitDevice();
+    });
+    document.querySelector('#reload').addEventListener('click', reload);
+    window.addEventListener('keydown', reloadOnShortcut);
+    frame.addEventListener('load', () => frame.contentDocument?.addEventListener('keydown', reloadOnShortcut));
+    window.addEventListener('resize', fitDevice);
+    fitDevice();
+    syncClock();
+    setInterval(syncClock, 1000);
+    reload();
+  </script>
+</body>
+</html>

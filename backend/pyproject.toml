@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gxbrain"
+version = "0.1.0"
+description = "Personal voice assistant backend for GXBrain"
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp>=3.9",
+    "bleak>=0.22",
+    "faster-whisper>=1.1",
+    "kokoro-onnx>=0.4",
+    "numpy>=1.26",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[tool.setuptools.packages.find]
+include = ["gxbrain*"]

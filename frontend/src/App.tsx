@@ -1,0 +1,544 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { BottomDock } from './components/BottomDock';
+import { Header } from './components/Header';
+import { Toast } from './components/Toast';
+import { runningToolLabel } from './components/ToolPill';
+import { fetchFolSummary, fetchStatus, streamChat, synthesizeTts, transcribeAudio } from './lib/api';
+import { MicRecorder, VoiceAudioController } from './lib/audio';
+import type { CoreState } from './components/ApertureCore';
+import type { LightState, SystemStatus, TabId } from './lib/types';
+import { LightsView } from './views/LightsView';
+import { SchoolView } from './views/SchoolView';
+import { MemoryView } from './views/MemoryView';
+import { TalkView, type TalkContext, type TalkMessage } from './views/TalkView';
+
+const phases: Record<CoreState, string> = {
+  idle: 'Tap to talk · hold for push-to-talk',
+  arming: 'Tap to talk · hold for push-to-talk',
+  listening: 'Listening…',
+  thinking: 'Thinking',
+  tool: 'Using a tool',
+  speaking: 'Speaking · tap to interrupt',
+  error: 'Try again',
+  disabled: 'Microphone unavailable in this browser',
+};
+
+function haptic(error = false) {
+  const label = document.getElementById('app-haptic');
+  if (!label || !Reflect.has(HTMLInputElement.prototype, 'switch')) return;
+  label.click();
+  if (error) window.setTimeout(() => label.click(), 60);
+}
+
+function statusPill(status: SystemStatus | undefined, offline: boolean) {
+  if (offline) return { label: 'Offline', tone: 'danger' } as const;
+  if (!status) return { label: 'Connecting…', tone: 'checking' } as const;
+  if (!status.claude.reachable) return { label: 'Claude offline', tone: 'warn' } as const;
+  if (!status.fol.available || !status.fol.last_sync_at || Date.now() - Date.parse(status.fol.last_sync_at) > 21_600_000) {
+    return { label: 'FOL stale', tone: 'warn' } as const;
+  }
+  if (!status.stt.ready) return { label: 'Mic offline', tone: 'warn' } as const;
+  if (!status.kokoro.ready) return { label: 'Voice offline', tone: 'warn' } as const;
+  if (!status.searxng.reachable) return { label: 'Search offline', tone: 'warn' } as const;
+  return { label: 'Online', tone: 'ok' } as const;
+}
+
+function transition(update: () => void, type: 'tabs' | 'core') {
+  if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    update();
+    return Promise.resolve();
+  }
+  document.documentElement.dataset.transition = type;
+  const result = document.startViewTransition(() => flushSync(update));
+  void result.finished.catch(() => {}).finally(() => {
+    if (document.documentElement.dataset.transition === type) delete document.documentElement.dataset.transition;
+  });
+  return result.updateCallbackDone;
+}
+
+interface Operation {
+  controller: AbortController;
+  assistant: string;
+}
+
+export function App() {
+  const [tab, setTab] = useState<TabId>('talk');
+  const [visited, setVisited] = useState<Set<TabId>>(() => new Set(['talk']));
+  const [messages, setMessages] = useState<TalkMessage[]>([]);
+  const [composer, setComposer] = useState('');
+  const [textMode, setTextMode] = useState(false);
+  const [focusSequence, setFocusSequence] = useState(0);
+  const [context, setContext] = useState<TalkContext | null>(null);
+  const [phase, setPhaseState] = useState<CoreState>('idle');
+  const [phaseDetail, setPhaseDetail] = useState('');
+  const [holding, setHolding] = useState(false);
+  const [speaking, setSpeaking] = useState(false);
+  const [playbackId, setPlaybackId] = useState<string | null>(null);
+  const [playedIds, setPlayedIds] = useState<Set<string>>(() => new Set());
+  const [status, setStatus] = useState<SystemStatus>();
+  const [offline, setOffline] = useState(false);
+  const [lightState, setLightState] = useState<LightState>();
+  const [scrolled, setScrolled] = useState(false);
+  const [due, setDue] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+  const [schoolRevision, setSchoolRevision] = useState(0);
+  const [memoryRevision, setMemoryRevision] = useState(0);
+  const [toast, setToast] = useState<{ message: string; error?: boolean }>();
+  const talk = useRef<HTMLElement>(null);
+  const lights = useRef<HTMLElement>(null);
+  const school = useRef<HTMLElement>(null);
+  const memory = useRef<HTMLElement>(null);
+  const views = { talk, lights, school, memory };
+  const [audio] = useState(() => new VoiceAudioController());
+  const [mic] = useState(() => new MicRecorder());
+  const phaseRef = useRef<CoreState>('idle');
+  const operation = useRef<Operation | null>(null);
+  const playback = useRef<string | null>(null);
+  const playbackRequest = useRef(0);
+  const session = useRef<string | undefined>(undefined);
+  const recording = useRef<{ hold: boolean; started: number; voiceAt: number; ready: boolean; timeout?: number } | null>(null);
+  const transcribing = useRef(0);
+  const statusRequest = useRef(0);
+  const toastTimer = useRef(0);
+  const meterActive = useRef(false);
+
+  function setPhase(next: CoreState, detail = '') {
+    phaseRef.current = next;
+    setPhaseState(next);
+    setPhaseDetail(detail);
+  }
+
+  const showToast = useCallback((message: string, tone?: 'info' | 'error') => {
+    window.clearTimeout(toastTimer.current);
+    setToast({ message, error: tone === 'error' });
+    toastTimer.current = window.setTimeout(() => setToast(undefined), 2600);
+  }, []);
+
+  const refreshStatus = useCallback(async () => {
+    const request = ++statusRequest.current;
+    try {
+      const next = await fetchStatus();
+      if (request !== statusRequest.current) return;
+      setStatus(next);
+      setOffline(false);
+    } catch {
+      if (request === statusRequest.current) setOffline(true);
+    }
+  }, []);
+
+  const refreshDue = useCallback(async () => {
+    const summary = await fetchFolSummary();
+    const now = Date.now();
+    setDue(summary.upcoming.filter(({ due_date, status }) => {
+      const date = Date.parse(due_date);
+      return date >= now && date <= now + 86_400_000 && !/complete|submitted|graded/i.test(status);
+    }).length);
+  }, []);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (document.hidden) return;
+      void refreshStatus();
+      void refreshDue().catch(() => {});
+    };
+    refresh();
+    window.addEventListener('online', refresh);
+    window.addEventListener('offline', refresh);
+    document.addEventListener('visibilitychange', refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', refresh);
+      window.removeEventListener('offline', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [refreshStatus, refreshDue]);
+
+  useEffect(() => {
+    function viewport() {
+      const vv = window.visualViewport;
+      const height = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+      const keyboard = vv && window.innerHeight - vv.height > 120;
+      const editor = document.activeElement?.matches('input, textarea, select, [contenteditable="true"]');
+      if (keyboard && editor) document.body.dataset.kb = 'open';
+      else delete document.body.dataset.kb;
+      document.documentElement.style.setProperty('--keyboard-inset', `${keyboard && editor ? height : 0}px`);
+    }
+    viewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', viewport);
+    vv?.addEventListener('scroll', viewport);
+    document.addEventListener('focusin', viewport);
+    const afterFocus = () => queueMicrotask(viewport);
+    document.addEventListener('focusout', afterFocus);
+    return () => {
+      vv?.removeEventListener('resize', viewport);
+      vv?.removeEventListener('scroll', viewport);
+      document.removeEventListener('focusin', viewport);
+      document.removeEventListener('focusout', afterFocus);
+    };
+  }, []);
+
+  useEffect(() => {
+    audio.onPlayingChange = (playing) => {
+      setSpeaking(playing);
+      if (playing) {
+        setPlaybackId(playback.current);
+        const id = playback.current;
+        if (id) setPlayedIds((old) => new Set(old).add(id));
+      } else {
+        setPlaybackId(null);
+        if (!operation.current) playback.current = null;
+      }
+    };
+    return () => { audio.onPlayingChange = undefined; };
+  }, [audio]);
+
+  function focusTab(next: TabId, restore = false) {
+    if (tab === next) {
+      if (restore) return;
+      const view = views[next].current;
+      view?.scrollTo({ top: next === 'talk' ? view.scrollHeight : 0, behavior: 'smooth' });
+      return;
+    }
+    haptic();
+    const update = () => {
+      setTab(next);
+      setVisited((current) => new Set(current).add(next));
+      setScrolled((views[next].current?.scrollTop ?? 0) > 4);
+    };
+    if (restore) update();
+    else void transition(update, 'tabs').catch(() => {});
+  }
+
+  function patchMessage(id: string, update: (message: TalkMessage) => TalkMessage) {
+    setMessages((current) => current.map((message) => message.id === id ? update(message) : message));
+  }
+
+  function unlock() {
+    try { audio.unlock(); } catch { /* Text remains available without Web Audio. */ }
+  }
+
+  function stop(fade = 0) {
+    const ongoing = operation.current;
+    if (ongoing) {
+      operation.current = null;
+      ongoing.controller.abort();
+      patchMessage(ongoing.assistant, (message) => ({
+        ...message,
+        streaming: false,
+        stopped: true,
+        tools: message.tools?.map((tool) => tool.status === 'running'
+          ? { ...tool, status: 'error', summary: 'Stopped' } : tool),
+      }));
+    }
+    playbackRequest.current++;
+    playback.current = null;
+    audio.stopPlayback(fade);
+    setPhase('idle');
+  }
+
+  function send(value: string, mode: 'text' | 'voice' = 'text') {
+    const text = value.trim();
+    if (!text) return;
+    if (recording.current) void endRecording(true);
+    stop();
+    transcribing.current++;
+    unlock();
+    const id = crypto.randomUUID();
+    const assistant = `${id}-assistant`;
+    const ongoing: Operation = { controller: new AbortController(), assistant };
+    operation.current = ongoing;
+    const current = () => operation.current === ongoing;
+    const at = new Date().toISOString();
+    const append = () => {
+      if (!current()) return;
+      setMessages((old) => [...old,
+        { id, role: 'user', at, text, mode },
+        { id: assistant, role: 'assistant', at, text: '', tools: [], streaming: true },
+      ]);
+    };
+    const ready = !messages.length && !textMode ? transition(append, 'core') : Promise.resolve(append());
+    setComposer('');
+    setContext(null);
+    setPhase('thinking');
+    haptic();
+
+    let completed = false;
+    let failure = '';
+    let audioFailure = false;
+    void ready.then(() => {
+      if (!current()) return;
+      return streamChat({ message: text, session_id: session.current, voice_mode: mode === 'voice' }, {
+        onSession: (next) => { if (current()) session.current = next; },
+        onToolStart: (tool) => {
+          if (!current()) return;
+          setPhase('tool', runningToolLabel(tool.name));
+          const started = performance.now();
+          patchMessage(assistant, (message) => ({
+            ...message,
+            tools: [...(message.tools ?? []), { ...tool, offset: message.text.length, started, status: 'running' }],
+          }));
+        },
+        onToolResult: (result) => {
+          if (!current()) return;
+          setPhase('thinking');
+          const finished = performance.now();
+          patchMessage(assistant, (message) => ({
+            ...message,
+            tools: message.tools?.map((tool) => tool.id === result.id ? {
+              ...tool, status: result.ok ? 'done' : 'error', summary: result.summary, duration: finished - tool.started,
+            } : tool),
+          }));
+          if (result.ok && result.name.startsWith('lights_')) window.dispatchEvent(new Event('gxbrain:lights-refresh'));
+        },
+        onDelta: (delta) => {
+          if (current()) patchMessage(assistant, (message) => ({ ...message, text: message.text + delta }));
+        },
+        onAudioChunk: (chunk) => {
+          if (!current() || !chunk.audio_b64) return;
+          playback.current = assistant;
+          const reportAudioFailure = () => {
+            if (!current() && playback.current !== assistant) return;
+            if (!audioFailure) showToast('Voice playback failed. Try playing the response again.', 'error');
+            audioFailure = true;
+          };
+          try {
+            void audio.enqueueBase64Wav(chunk.audio_b64).catch(reportAudioFailure);
+          } catch {
+            reportAudioFailure();
+          }
+        },
+        onDone: (result) => {
+          if (!current()) return;
+          completed = true;
+          patchMessage(assistant, (message) => ({ ...message, text: result.text || message.text, streaming: false, turnId: result.turn_id }));
+        },
+        onError: (message) => { if (current()) failure = message; },
+      }, ongoing.controller.signal);
+    }).then(() => {
+      if (!current()) return;
+      if (failure || !completed) throw new Error(failure || 'The connection ended before GXBrain finished.');
+      operation.current = null;
+      setPhase('idle');
+    }).catch((error: unknown) => {
+      if (!current()) return;
+      operation.current = null;
+      audio.stopPlayback();
+      const message = error instanceof Error ? error.message : 'GXBrain could not respond.';
+      setPhase('error', message);
+      haptic(true);
+      patchMessage(assistant, (turn) => ({ ...turn, streaming: false, problem: message }));
+    });
+  }
+
+  async function startRecording(hold: boolean, fade = 0) {
+    if (recording.current) return;
+    if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
+      setPhase('disabled');
+      return;
+    }
+    stop(fade);
+    transcribing.current++;
+    const attempt = { hold, started: 0, voiceAt: 0, ready: false, timeout: undefined as number | undefined };
+    recording.current = attempt;
+    setHolding(hold);
+    setPhase('listening', 'Opening microphone…');
+    haptic();
+    try {
+      await mic.start();
+      if (recording.current !== attempt) return;
+      attempt.ready = true;
+      attempt.started = performance.now();
+      setPhase('listening');
+      attempt.timeout = window.setTimeout(() => { void endRecording(false); }, 45_000);
+    } catch (error) {
+      if (recording.current !== attempt) return;
+      recording.current = null;
+      setHolding(false);
+      const denied = error instanceof DOMException && ['NotAllowedError', 'SecurityError'].includes(error.name);
+      setPhase('error', denied ? 'Microphone blocked. Enable it in Settings › Safari' : 'Could not open the microphone.');
+      haptic(true);
+    }
+  }
+
+  async function endRecording(cancel: boolean) {
+    const attempt = recording.current;
+    if (!attempt) return;
+    recording.current = null;
+    window.clearTimeout(attempt.timeout);
+    setHolding(false);
+    const request = ++transcribing.current;
+    setPhase(cancel || !attempt.ready ? 'idle' : 'thinking', cancel || !attempt.ready ? '' : 'Transcribing…');
+    if (!cancel && attempt.ready) haptic();
+    try {
+      const blob = await mic.stop();
+      if (cancel || request !== transcribing.current) return;
+      if (!blob.size) {
+        setPhase('idle');
+        return;
+      }
+      const { text } = await transcribeAudio(blob);
+      if (request !== transcribing.current) return;
+      if (text.trim()) send(text, 'voice');
+      else setPhase('error', 'No speech detected.');
+    } catch {
+      if (request !== transcribing.current || cancel) return;
+      setPhase('error', 'Could not transcribe the recording.');
+      haptic(true);
+    }
+  }
+
+  function tapCore() {
+    switch (phaseRef.current) {
+      case 'listening': void endRecording(false); return;
+      case 'thinking':
+      case 'tool':
+        if (!speaking) {
+          transcribing.current++;
+          stop();
+          return;
+        }
+    }
+    void startRecording(false, speaking ? 0.08 : 0);
+  }
+
+  function sample() {
+    const signal = phaseRef.current === 'listening' ? mic.sample() : audio.sample();
+    document.documentElement.style.setProperty('--meter-rms', String(signal?.rms ?? 0));
+    meterActive.current = Boolean(signal);
+    const attempt = recording.current;
+    if (attempt?.ready && !attempt.hold && signal) {
+      const now = performance.now();
+      if (signal.rms > 0.13) attempt.voiceAt = now;
+      if (attempt.voiceAt ? now - attempt.voiceAt > 1150 : now - attempt.started > 9500) {
+        void endRecording(!attempt.voiceAt);
+      }
+    }
+    return signal;
+  }
+
+  useEffect(() => {
+    if (phase !== 'listening' && !speaking && meterActive.current) {
+      document.documentElement.style.removeProperty('--meter-rms');
+      meterActive.current = false;
+    }
+  }, [phase, speaking]);
+
+  async function playMessage(message: TalkMessage) {
+    if (speaking && playbackId === message.id) {
+      stop();
+      return;
+    }
+    if (recording.current) await endRecording(true);
+    stop();
+    const request = playbackRequest.current;
+    unlock();
+    try {
+      const wav = await synthesizeTts(message.text);
+      if (request !== playbackRequest.current) return;
+      playback.current = message.id;
+      await audio.playArrayBuffer(wav);
+    } catch {
+      if (request === playbackRequest.current) showToast('Could not play that response.', 'error');
+    }
+  }
+
+  function newConversation() {
+    void endRecording(true);
+    transcribing.current++;
+    stop();
+    session.current = undefined;
+    setMessages([]);
+    setComposer('');
+    setContext(null);
+    setTextMode(false);
+  }
+
+  function handleAskAbout(prompt: string, label: string) {
+    flushSync(() => {
+      setContext({ label, prompt });
+      setComposer(prompt);
+      setTextMode(true);
+      setFocusSequence((n) => n + 1);
+      focusTab('talk', true);
+    });
+  }
+
+  function handleVoiceChanged() {
+    playbackRequest.current++;
+    void refreshStatus();
+  }
+
+  function goToMemory(section: 'Status' | 'History') {
+    try {
+      localStorage.setItem('gxbrain.memory.segment', section);
+    } catch {
+      // Memory still opens when storage is unavailable.
+    }
+    if (visited.has('memory')) setMemoryRevision((revision) => revision + 1);
+    if (tab !== 'memory') focusTab('memory');
+    else memory.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  async function refreshSchool() {
+    if (syncing) return;
+    setSyncing(true);
+    try {
+      await refreshDue();
+      setSchoolRevision((n) => n + 1);
+      showToast('School refreshed');
+    } catch {
+      showToast('Could not refresh school', 'error');
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  const activity = phase === 'listening' ? 'listening' : speaking ? 'speaking' : undefined;
+  const displayedPhase = speaking ? 'speaking' : phase;
+  const phaseLabel = speaking ? phases.speaking : phaseDetail || (holding && phase === 'listening'
+    ? 'Release to send · slide ← to cancel' : phases[phase]);
+
+  return (
+    <div className="app" data-scrolled={scrolled || undefined} data-lights={lightState?.on ? 'on' : undefined}>
+      <label id="app-haptic" className="haptic" aria-hidden="true">
+        <input type="checkbox" tabIndex={-1} {...{ switch: '' }} />
+      </label>
+      <Header tab={tab} status={statusPill(status, offline)} activity={activity} syncing={syncing}
+        onNew={newConversation} onRefreshSchool={() => void refreshSchool()} onActivity={() => {
+          if (speaking) stop();
+          else if (phase === 'listening') focusTab('talk');
+          else if (offline || !status) void refreshStatus();
+          else goToMemory('Status');
+        }} />
+      <TalkView viewRef={talk} active={tab === 'talk'} messages={messages} composer={composer} setComposer={setComposer}
+        textMode={textMode} setTextMode={setTextMode} focusSequence={focusSequence} context={context}
+        clearContext={() => setContext(null)} phase={displayedPhase} phaseLabel={phaseLabel} holding={holding} sample={sample}
+        unlock={unlock} tapCore={tapCore} holdCore={() => void startRecording(true)} releaseCore={(cancel) => void endRecording(cancel)}
+        cancelThreshold={() => haptic()} onSend={send} onStop={() => { transcribing.current++; stop(); }}
+        onRetry={(id) => {
+          const index = messages.findIndex((message) => message.id === id);
+          const previous = messages[index - 1];
+          if (previous) send(previous.text, previous.mode);
+        }}
+        onPlayback={(message) => void playMessage(message)} playbackId={playbackId}
+        playedIds={playedIds} onLights={() => focusTab('lights')} onHistory={() => goToMemory('History')} onScroll={setScrolled} />
+      <section id="lights" ref={lights} className="view sibling-view" role="tabpanel" aria-labelledby="tab-lights" hidden={tab !== 'lights'}
+        tabIndex={0} onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}>
+        {visited.has('lights') && <LightsView onToast={showToast} onLightStateChange={setLightState} />}
+      </section>
+      <section id="school" ref={school} className="view sibling-view" role="tabpanel" aria-labelledby="tab-school" hidden={tab !== 'school'}
+        tabIndex={0} onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}>
+        {visited.has('school') && <SchoolView key={schoolRevision} onAskAbout={handleAskAbout} onToast={showToast} />}
+      </section>
+      <section id="memory" ref={memory} className="view sibling-view" role="tabpanel" aria-labelledby="tab-memory" hidden={tab !== 'memory'}
+        tabIndex={0} onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}>
+        {visited.has('memory') && <MemoryView key={memoryRevision} onToast={showToast} onVoiceChanged={handleVoiceChanged} />}
+      </section>
+      <BottomDock active={tab} due={due} onSelect={focusTab} />
+      {toast && <Toast {...toast} onDismiss={() => setToast(undefined)} />}
+    </div>
+  );
+}

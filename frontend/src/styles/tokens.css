@@ -1,0 +1,106 @@
+:root {
+  color-scheme: dark;
+
+  /* ---- Surfaces: graphite / obsidian-slate. Neutral, very slightly cool, never navy ---- */
+  --canvas:        #111315;  /* app background, header, status bar, manifest colors */
+  --surface-sunk:  #0b0c0e;  /* wells, slider tracks, code blocks */
+  --surface-1:     #181b1e;  /* cards, sheets */
+  --surface-2:     #202427;  /* raised: inputs, chips, icon buttons, list rows on cards */
+  --surface-3:     #2a2f33;  /* pressed / active fill, switch-off track */
+  --surface-dock:  rgba(26, 29, 32, 0.92); /* floating dock (+ backdrop blur) */
+  --scrim:         rgba(5, 6, 7, 0.62);    /* behind sheets/dialogs */
+
+  /* ---- Borders & specular ---- */
+  --line-1:   rgba(255, 255, 255, 0.06);  /* hairline dividers */
+  --line-2:   rgba(255, 255, 255, 0.09);  /* card / input borders */
+  --line-3:   rgba(255, 255, 255, 0.14);  /* focused-neutral, dock border */
+  --line-ice: rgba(186, 230, 253, 0.42);  /* selected / focused */
+  --specular: inset 0 1px 0 rgba(255, 255, 255, 0.06);  /* top-edge highlight on every raised surface */
+  --specular-strong: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+
+  /* ---- Text (crisp white hierarchy) ---- */
+  --text-1: #f8fbfd;  /* primary: titles, body */
+  --text-2: #b6bec6;  /* secondary: meta, descriptions */
+  --text-3: #7f8890;  /* tertiary: timestamps, placeholders (4.6:1 on surface-1) */
+  --text-4: #50575e;  /* disabled */
+  --on-ice: #0a1219;  /* text/icons placed on ice gradients */
+
+  /* ---- Ice ramp (the only accent family) ---- */
+  --ice-50:  #f8fcff;
+  --ice-100: #e0f2fe;
+  --ice-200: #bae6fd;
+  --ice-300: #7dd3fc;
+  --ice-400: #38bdf8;
+  --ice-500: #60a5fa;   /* electric sky-blue (cool end) */
+  --ice-600: #2f8fd8;   /* pressed primary */
+
+  /* ---- Gradients ---- */
+  --grad-ice:      linear-gradient(180deg, #f8fcff 0%, #bae6fd 52%, #7dd3fc 100%);       /* primary buttons */
+  --grad-ice-deep: linear-gradient(135deg, #f8fcff 0%, #bae6fd 38%, #38bdf8 72%, #60a5fa 100%); /* active fills, sliders */
+  --grad-ice-text: linear-gradient(180deg, #ffffff 0%, #bae6fd 100%);  /* glow headings (background-clip:text) */
+  --grad-lens:     radial-gradient(circle at 50% 36%, #f8fcff 0%, #e0f2fe 18%, #bae6fd 42%, #38bdf8 82%, #2f8fd8 100%);
+  --grad-halo:     radial-gradient(circle, rgba(56,189,248,0.30) 0%, rgba(96,165,250,0.10) 45%, rgba(96,165,250,0) 70%);
+  --grad-card-sheen: linear-gradient(180deg, rgba(255,255,255,0.035) 0%, rgba(255,255,255,0) 40%);  /* optional top sheen on hero cards */
+
+  /* ---- Glows & elevation ---- */
+  --glow-xs: 0 0 8px rgba(125, 211, 252, 0.45);
+  --glow-sm: 0 0 14px rgba(125, 211, 252, 0.35), 0 0 2px rgba(186, 230, 253, 0.6);
+  --glow-md: 0 0 28px rgba(56, 189, 248, 0.32), 0 0 6px rgba(186, 230, 253, 0.45);
+  --glow-lg: 0 0 56px 6px rgba(56, 189, 248, 0.26), 0 0 120px 24px rgba(96, 165, 250, 0.12);
+  --shadow-card:  0 1px 2px rgba(0,0,0,0.35), 0 8px 24px -12px rgba(0,0,0,0.55);
+  --shadow-float: 0 10px 30px rgba(0,0,0,0.55), 0 2px 6px rgba(0,0,0,0.35);  /* dock, sheets, toasts */
+
+  /* ---- Status (only for system/urgency semantics) ---- */
+  --ok:     #7dd3fc;  /* "online" uses ice, so health reads on-brand */
+  --warn:   #fbbf24;
+  --danger: #fb7185;
+  --warn-bg:   rgba(251, 191, 36, 0.12);
+  --danger-bg: rgba(251, 113, 133, 0.12);
+
+  /* ---- Radii ---- */
+  --r-xs: 8px;  --r-sm: 12px;  --r-md: 16px;  --r-lg: 20px;  --r-xl: 28px;  --r-pill: 999px;
+
+  /* ---- Spacing (4pt grid) ---- */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 20px; --s-6: 24px; --s-8: 32px; --s-10: 40px;
+  --gutter: 16px;
+
+  /* ---- Typography: native SF, no web fonts ---- */
+  --font: -apple-system, "SF Pro Text", "SF Pro Display", system-ui, "Inter", "Segoe UI", sans-serif;
+  --font-round: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif; /* numerals in hero stats only */
+  --mono: ui-monospace, "SF Mono", Menlo, monospace;
+
+  /* type scale: size / line-height / weight / tracking */
+  --t-display:  700 34px/40px var(--font);  /* tracking -0.022em */
+  --t-title:    650 22px/28px var(--font);  /* -0.017em */
+  --t-headline: 600 17px/22px var(--font);  /* -0.01em  */
+  --t-body:     400 16px/24px var(--font);  /* chat & paragraphs */
+  --t-callout:  500 15px/20px var(--font);  /* rows, buttons */
+  --t-subhead:  400 14px/19px var(--font);
+  --t-footnote: 400 13px/18px var(--font);
+  --t-caption:  500 12px/16px var(--font);  /* +0.01em */
+  --t-micro:    600 11px/13px var(--font);  /* dock labels, badges, +0.02em */
+
+  /* ---- Motion ---- */
+  --ease-out:    cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-inout:  cubic-bezier(0.65, 0, 0.35, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);  /* small overshoot, for selection pops only */
+  --d-fast: 120ms; --d-base: 200ms; --d-slow: 320ms; --d-hero: 480ms;
+
+  /* ---- Layout constants ---- */
+  --safe-top:    env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --header-h: 52px;
+  --dock-h: 64px;
+  --dock-bottom: max(12px, calc(var(--safe-bottom) - 12px));       /* = 22px on iPhone 11 */
+  --dock-clear: calc(var(--dock-h) + var(--dock-bottom) + 16px);    /* scroll bottom padding = 102px */
+  --tap: 44px;
+
+  /* ---- z-index scale ---- */
+  --z-content: 1; --z-deck: 10; --z-header: 20; --z-dock: 30; --z-toast: 40; --z-sheet: 50; --z-dialog: 60;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --d-fast: 0ms; --d-base: 0ms; --d-slow: 0ms; --d-hero: 0ms; }
+}
+
+html[data-iphone11] { --safe-top: 44px; --safe-bottom: 34px; }
