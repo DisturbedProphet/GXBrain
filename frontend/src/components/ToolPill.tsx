@@ -11,8 +11,8 @@ export interface TalkTool extends ToolTrace {
 function details(name: string) {
   if (name.includes('search') || name === 'read_page') return [Globe, 'Searching the web', 'Searched the web', 'Search failed'] as const;
   if (name.startsWith('fol_')) return [GraduationCap, 'Checking FanshaweOnline', 'Checked FanshaweOnline', 'FanshaweOnline check failed'] as const;
-  if (name.startsWith('lights_')) return [Lightbulb, 'Using lights', 'Used lights', 'Lights action failed'] as const;
-  if (name.startsWith('memory_')) return [Brain, 'Checking memory', 'Checked memory', 'Memory action failed'] as const;
+  if (name === 'lights' || name.startsWith('lights_')) return [Lightbulb, 'Adjusting room lights', 'Adjusted room lights', 'Lights action failed'] as const;
+  if (name.startsWith('memory_') || name.includes('fact') || name.startsWith('recall')) return [Brain, 'Checking memory', 'Updated memory', 'Memory action failed'] as const;
   return [Wrench, 'Using a tool', 'Used a tool', 'Tool failed'] as const;
 }
 

@@ -17,10 +17,11 @@ _MIN_SAMPLES = 1600  # 100 ms at 16 kHz
 
 
 class WhisperSTT:
-    def __init__(self, model_name: str = "base.en", device: str = "cpu", compute_type: str = "int8"):
+    def __init__(self, model_name: str = "base.en", device: str = "cpu", compute_type: str = "int8", cpu_threads: int = 4):
         self.model_name = model_name
         self.device = device
         self.compute_type = compute_type
+        self.cpu_threads = max(1, int(cpu_threads))
         self._model: WhisperModel | None = None
         self._load_lock = asyncio.Lock()
 
@@ -31,7 +32,13 @@ class WhisperSTT:
         if self._model is None:
             from faster_whisper import WhisperModel
 
-            self._model = WhisperModel(self.model_name, device=self.device, compute_type=self.compute_type)
+            try:
+                self._model = WhisperModel(
+                    self.model_name, device=self.device, compute_type=self.compute_type,
+                    cpu_threads=self.cpu_threads,
+                )
+            except TypeError:
+                self._model = WhisperModel(self.model_name, device=self.device, compute_type=self.compute_type)
 
     async def ensure_loaded(self) -> None:
         if not self.is_ready():

@@ -168,7 +168,7 @@ class WhisperTests(unittest.IsolatedAsyncioTestCase):
             audio = float32_to_wav(np.full(4000, 0.5, dtype=np.float32), 16000)
             self.assertEqual(await stt.transcribe(audio, "audio/wav"), "Hello world.")
             self.assertTrue(stt.is_ready())
-            constructor.assert_called_once_with("base.en", device="cpu", compute_type="int8")
+            constructor.assert_called_once_with("base.en", device="cpu", compute_type="int8", cpu_threads=4)
             args, kwargs = engine.transcribe.call_args
             np.testing.assert_array_equal(args[0], np.full(4000, 16383 / 32768, dtype=np.float32))
             self.assertEqual(kwargs, {

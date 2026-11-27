@@ -59,6 +59,37 @@ _FIELDS = {
 }
 _MAX_TOPIC_BYTES = 64 * 1024 * 1024
 _MAX_TOPIC_TEXT = 60_000
+_FRIENDLY_COURSES = {
+    "comp1471": "Computers",
+    "math1188": "Math",
+    "laws1038": "Laws",
+    "elec1130": "Electricity",
+    "skls1021": "Applied Project",
+    "careerservices": "Career Services",
+    "manhomeroom2": "Homeroom",
+}
+_COURSE_ALIASES = {
+    "comp1471": ("computers", "computer", "comp", "programming", "coding", "python"),
+    "math1188": ("math", "maths", "mathematics"),
+    "laws1038": ("laws", "law", "ethics", "ohs", "safety"),
+    "elec1130": ("electricity", "elec", "dc", "dc electricity", "circuits"),
+    "skls1021": ("applied project", "project", "skills", "skls"),
+    "careerservices": ("career", "career services"),
+    "manhomeroom2": ("homeroom", "manufacturing"),
+}
+
+
+def _compact_code(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.casefold())
+
+
+def _friendly_course_name(code: str, name: str = "") -> str:
+    key = _compact_code(code)
+    if key in _FRIENDLY_COURSES:
+        return _FRIENDLY_COURSES[key]
+    cleaned = re.sub(r"^[A-Z]\s*-\s*", "", name.strip())
+    cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", cleaned).strip()
+    return cleaned or code or name or "FOL"
 
 
 def _first(data: dict, *keys: str, default=None):
@@ -279,20 +310,27 @@ class FolClient:
         if course is None or not course.strip():
             return courses
         match = course.strip().casefold()
-        compact = re.sub(r"[^a-z0-9]", "", match)
+        compact = _compact_code(match)
         keys = ("id", "code", "name")
+
+        def aliases_for(row: dict) -> tuple[str, ...]:
+            c_key = _compact_code(str(row.get("code", "")))
+            friendly = _FRIENDLY_COURSES.get(c_key)
+            extra = _COURSE_ALIASES.get(c_key, ())
+            return ((friendly.casefold(),) if friendly else ()) + extra
+
         exact = [row for row in courses if any(
             str(row.get(key, "")).casefold() == match
-            or (compact and re.sub(r"[^a-z0-9]", "", str(row.get(key, "")).casefold()) == compact)
+            or (compact and _compact_code(str(row.get(key, ""))) == compact)
             for key in keys
-        )]
+        ) or match in aliases_for(row) or (compact and any(_compact_code(a) == compact for a in aliases_for(row)))]
         if exact:
             return exact
         return [row for row in courses if any(
             match in str(row.get(key, "")).casefold()
-            or (compact and compact in re.sub(r"[^a-z0-9]", "", str(row.get(key, "")).casefold()))
+            or (compact and compact in _compact_code(str(row.get(key, ""))))
             for key in ("code", "name")
-        )]
+        ) or any(match in a or a in match for a in aliases_for(row))]
 
     @classmethod
     def _rows(cls, snapshot: dict, key: str, course: str | None) -> list[dict]:
@@ -303,11 +341,13 @@ class FolClient:
 
     @staticmethod
     def _course_label(snapshot: dict, row: dict) -> str:
-        label = row.get("courseCode") or row.get("courseName")
-        if label:
-            return label
         course = next((c for c in snapshot["courses"] if str(c.get("id")) == _course_id(row)), {})
-        return course.get("code") or course.get("name") or _course_id(row) or "FOL"
+        code = str(row.get("courseCode") or course.get("code") or "")
+        name = str(row.get("courseName") or course.get("name") or "")
+        key = _compact_code(code)
+        if key in _FRIENDLY_COURSES:
+            return _FRIENDLY_COURSES[key]
+        return code or name or _course_id(row) or "FOL"
 
     @staticmethod
     def _course_fields(snapshot: dict, row: dict) -> dict:
@@ -465,7 +505,7 @@ class FolClient:
             raise ToolError("Choose an overview window from 1 to 90 days.")
         snapshot = self._require_snapshot()
         courses = [course for course in snapshot["courses"] if course.get("isActive", True)]
-        names = [f"{course['code']} — {_title(course)}" if course.get("code") else _title(course)
+        names = [self._course_label(snapshot, {"courseId": course.get("id"), "courseCode": course.get("code"), "courseName": _title(course)})
                  for course in courses]
         upcoming = self._upcoming(snapshot, datetime.now(timezone.utc), days)
         unread = sum(not row["isRead"] for row in snapshot["announcements"])
@@ -513,8 +553,9 @@ class FolClient:
             rows = [grade for grade in snapshot["grades"] if _course_id(grade) == str(row.get("id"))]
             if not rows and row.get("finalGradePercent") is None and not row.get("finalGradeDisplay"):
                 continue
-            code = row.get("code")
-            lines.append(f"{_title(row)} ({code})" if code else _title(row))
+            code = str(row.get("code") or "")
+            spoken = _FRIENDLY_COURSES.get(_compact_code(code))
+            lines.append(spoken if spoken else (f"{_title(row)} ({code})" if code else _title(row)))
             if not any(grade.get("isFinal") or grade.get("itemType") == "final" for grade in rows):
                 fallback = row.get("finalGradeDisplay")
                 if not fallback and row.get("finalGradePercent") is not None:

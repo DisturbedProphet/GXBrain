@@ -45,9 +45,9 @@ fi
 
 mkdir -p '$DATA_DIR/models/kokoro'
 cd '$DATA_DIR/models/kokoro'
-if [ ! -f kokoro-v1.0.onnx ]; then
-  curl -fSL -o kokoro-v1.0.onnx.tmp https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx
-  mv kokoro-v1.0.onnx.tmp kokoro-v1.0.onnx
+if [ ! -f kokoro-v1.0.int8.onnx ]; then
+  curl -fSL -o kokoro-v1.0.int8.onnx.tmp https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.int8.onnx
+  mv kokoro-v1.0.int8.onnx.tmp kokoro-v1.0.int8.onnx
 fi
 if [ ! -f voices-v1.0.bin ]; then
   curl -fSL -o voices-v1.0.bin.tmp https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin

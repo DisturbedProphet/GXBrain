@@ -207,6 +207,16 @@ export function ApertureCore(props: CoreProps) {
               <stop offset="0" stopColor="#f8fcff" /><stop offset=".38" stopColor="#bae6fd" />
               <stop offset=".72" stopColor="#38bdf8" /><stop offset="1" stopColor="#60a5fa" />
             </linearGradient></defs>
+            <circle cx={center} cy={center} r="73" fill="none" stroke="rgba(186,230,253,.11)" strokeWidth="1" strokeDasharray="2 6" />
+            <circle cx={center} cy={center} r="43" fill="none" stroke="rgba(248,252,255,.08)" strokeWidth="1" />
+            <g className="core-cardinals" stroke="rgba(224,242,254,.42)" strokeWidth="1.5" strokeLinecap="round">
+              {[0, 90, 180, 270].map((deg) => {
+                const a = radians(deg - 90);
+                const [x1, y1] = coordinates(77, a);
+                const [x2, y2] = coordinates(89, a);
+                return <line key={deg} {...{ x1, y1, x2, y2 }} />;
+              })}
+            </g>
             <g className="core-ticks" strokeWidth="2" strokeLinecap="round">
               {tickAngles.map((angle, index) => {
                 const [x1, y1] = coordinates(80, angle);

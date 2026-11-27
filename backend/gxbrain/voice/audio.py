@@ -24,6 +24,27 @@ def float32_to_wav(samples: np.ndarray, sample_rate: int = 24000) -> bytes:
         return buffer.getvalue()
 
 
+async def wav_to_mp3(wav_bytes: bytes, bitrate: str = "64k") -> tuple[bytes, str]:
+    """Compress a valid WAV buffer to compact MP3 for fast mobile streaming; falls back to WAV."""
+    if len(wav_bytes) < 4096 or wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
+        return wav_bytes, "audio/wav"
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-f", "wav", "-i", "pipe:0",
+            "-codec:a", "libmp3lame", "-b:a", bitrate, "-ac", "1", "-f", "mp3", "pipe:1",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        output, _ = await process.communicate(wav_bytes)
+        if process.returncode == 0 and output:
+            return output, "audio/mpeg"
+    except (FileNotFoundError, OSError):
+        pass
+    return wav_bytes, "audio/wav"
+
+
 def _read_mono_wav(audio_bytes: bytes) -> np.ndarray | None:
     try:
         with wave.open(io.BytesIO(audio_bytes)) as wav:

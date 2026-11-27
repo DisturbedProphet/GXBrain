@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, PointerEvent } from 'react';
-import { CheckCircle2, Lightbulb, Plus, Power, RefreshCw, Sun } from 'lucide-react';
+import { BookOpen, CheckCircle2, Film, Lightbulb, Moon, Palette, Plus, Power, RefreshCw, Snowflake, Sparkles, Sun } from 'lucide-react';
 import { fetchLights, sendLightAction } from '../lib/api';
 import type { LightsSnapshot, LightState } from '../lib/types';
 import '../styles/views.css';
@@ -19,6 +19,9 @@ const palette = [
   { name: 'Green', hex: '#22c55e' },
 ];
 const effects = ['solid', 'fade', 'pulse', 'rainbow', 'strobe', 'flow'];
+const sceneIcons: Record<string, typeof Sparkles> = {
+  focus: BookOpen, relax: Sparkles, movie: Film, night: Moon, ice: Snowflake,
+};
 const label = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 function tick() {
   if (Reflect.has(HTMLInputElement.prototype, 'switch')) document.getElementById('app-haptic')?.click();
@@ -246,13 +249,16 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
       <section className="gxv-card gxv-hero gxv-light-hero" data-on={state.on}
         style={{ '--light-rgb': state.rgb.join(' ') } as CSSProperties}>
         <div>
-          <h2>KeepSmile Strip</h2>
-          <p>{state.on ? `On · ${label(state.mode)} · ${state.brightness}%` : 'Off'}</p>
-          {state.on && <p className="gxv-caption">{label(colourName)} · <span className="gxv-mono">{state.hex.toUpperCase()}</span></p>}
+          <div className="gxv-light-head">
+            <span className="gxv-light-orb" data-on={state.on} style={{ '--swatch': state.hex } as CSSProperties} aria-hidden="true" />
+            <h2>KeepSmile Strip</h2>
+          </div>
+          <p>{state.on ? `${label(colourName)} · ${state.brightness}% · ${label(state.mode)}` : 'Standby · tap power to wake'}</p>
+          {state.on && <p className="gxv-caption gxv-mono">{state.hex.toUpperCase()}</p>}
           {connection === 'error'
             ? <button className="gxv-light-retry" onClick={load}><span className="gxv-dot" data-tone="error" /> Not found · Retry</button>
             : <p className="gxv-caption gxv-inline" role="status"><span className="gxv-dot" data-tone={connection === 'connected' ? 'ok' : 'neutral'} />
-              {connection === 'loading' ? 'Checking Bluetooth…' : connection === 'connected' ? 'Bluetooth responded' : 'Bluetooth configured'}
+              {connection === 'loading' ? 'Checking Bluetooth…' : connection === 'connected' ? 'Bluetooth connected' : 'Bluetooth ready'}
             </p>}
         </div>
         <button className="gxv-power" aria-label="Light power" aria-pressed={state.on}
@@ -341,19 +347,23 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
       <section>
         <h2>Scenes</h2>
         <div className="gxv-scenes">
-          {Object.entries(snapshot.scenes).map(([name, scene]) => (
-            <button key={name} className="gxv-scene" style={{ '--scene-rgb': scene.rgb.join(' ') } as CSSProperties}
-              aria-pressed={state.active_scene === name}
-              onClick={() => {
-                if (scene.mode === 'strobe' && !allowStrobe(`scene:${name}`)) return;
-                setStrobePrompt(undefined);
-                apply({ action: 'scene', scene: name }, { ...scene, on: true, active_scene: name });
-              }}>
-              {state.active_scene === name && <CheckCircle2 className="gxv-scene-check" size={18} />}
-              <strong>{label(name)}</strong>
-              <small>{scene.hex.toUpperCase()} · {scene.brightness}%</small>
-            </button>
-          ))}
+          {Object.entries(snapshot.scenes).map(([name, scene]) => {
+            const SceneIcon = sceneIcons[name.toLowerCase()] ?? Palette;
+            return (
+              <button key={name} className="gxv-scene" style={{ '--scene-rgb': scene.rgb.join(' ') } as CSSProperties}
+                aria-pressed={state.active_scene === name}
+                onClick={() => {
+                  if (scene.mode === 'strobe' && !allowStrobe(`scene:${name}`)) return;
+                  setStrobePrompt(undefined);
+                  apply({ action: 'scene', scene: name }, { ...scene, on: true, active_scene: name });
+                }}>
+                {state.active_scene === name && <CheckCircle2 className="gxv-scene-check" size={18} />}
+                <span className="gxv-scene-badge" aria-hidden="true"><SceneIcon size={15} /></span>
+                <strong>{label(name)}</strong>
+                <small>{scene.brightness}% · {label(scene.mode)}</small>
+              </button>
+            );
+          })}
           <button className="gxv-scene gxv-save-scene" aria-expanded={showSave} onClick={() => setShowSave(value => !value)}>
             <Plus size={20} /> Save current
           </button>

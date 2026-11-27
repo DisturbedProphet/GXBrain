@@ -427,12 +427,21 @@ export function SchoolView({ onAskAbout, onToast }: SchoolViewProps) {
               const percent = item.final_grade_percent ?? grade?.grade_percent;
               const display = item.final_grade_display ?? grade?.grade_display;
               const progress = item.total_topics ? 100 * (item.completed_topics ?? 0) / item.total_topics : percent;
+              const cleanTitle = item.name.replace(/^[A-Z]\s*-\s*/, '').replace(/\s*\([^)]*\)\s*$/, '').trim() || item.name;
+              const shortSubject = ({
+                comp1471: 'Computers', math1188: 'Math', laws1038: 'Laws',
+                elec1130: 'Electricity', skls1021: 'Applied Project',
+                careerservices: 'Career Services', manhomeroom2: 'Homeroom',
+              } as Record<string, string>)[item.code.toLowerCase().replace(/[^a-z0-9]/g, '')] || cleanTitle;
               return <button key={item.id} id={`gxv-course-${item.id}`} className="gxv-card gxv-course" onClick={event => {
                 courseOpener.current = event.currentTarget.id;
                 void openCourse(item);
               }}>
-                <span className="gxv-caption gxv-mono">{item.code}</span>
-                <strong className="gxv-clamp-two">{item.name}</strong>
+                <span className="gxv-course-top">
+                  <span className="gxv-code">{item.code}</span>
+                  {item.total_topics ? <span className="gxv-caption gxv-mono">{item.completed_topics ?? 0}/{item.total_topics}</span> : null}
+                </span>
+                <strong className="gxv-clamp-two">{shortSubject}</strong>
                 <span className="gxv-course-grade">{percent != null ? `${percent}%` : display || '—'}
                   {display && percent != null && display.trim() !== `${percent}%` && <small className="gxv-badge">{display}</small>}
                 </span>

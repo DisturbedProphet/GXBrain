@@ -31,6 +31,19 @@ function haptic(error = false) {
   if (error) window.setTimeout(() => label.click(), 60);
 }
 
+const friendlyCourse = (code: string) => {
+  const key = code.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return ({ comp1471: 'Computers', math1188: 'Math', laws1038: 'Laws', elec1130: 'Electricity', skls1021: 'Applied Project' } as Record<string, string>)[key] || code;
+};
+
+function shortCountdown(dueIso: string) {
+  const diff = Math.max(0, Date.parse(dueIso) - Date.now());
+  const hours = Math.round(diff / 3_600_000);
+  if (hours < 1) return 'soon';
+  if (hours < 24) return `${hours}h`;
+  return `${Math.round(hours / 24)}d`;
+}
+
 function statusPill(status: SystemStatus | undefined, offline: boolean) {
   if (offline) return { label: 'Offline', tone: 'danger' } as const;
   if (!status) return { label: 'Connecting…', tone: 'checking' } as const;
@@ -81,6 +94,7 @@ export function App() {
   const [lightState, setLightState] = useState<LightState>();
   const [scrolled, setScrolled] = useState(false);
   const [due, setDue] = useState(0);
+  const [nextGlance, setNextGlance] = useState<{ label: string; meta: string } | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [schoolRevision, setSchoolRevision] = useState(0);
   const [memoryRevision, setMemoryRevision] = useState(0);
@@ -130,10 +144,16 @@ export function App() {
   const refreshDue = useCallback(async () => {
     const summary = await fetchFolSummary();
     const now = Date.now();
-    setDue(summary.upcoming.filter(({ due_date, status }) => {
+    const open = summary.upcoming.filter(({ due_date, status }) => {
       const date = Date.parse(due_date);
-      return date >= now && date <= now + 86_400_000 && !/complete|submitted|graded/i.test(status);
-    }).length);
+      return date >= now && !/complete|submitted|graded/i.test(status);
+    });
+    setDue(open.filter(({ due_date }) => Date.parse(due_date) <= now + 86_400_000).length);
+    const soonest = open[0];
+    setNextGlance(soonest ? {
+      label: `${friendlyCourse(soonest.course_code)} · ${soonest.title}`,
+      meta: shortCountdown(soonest.due_date),
+    } : null);
   }, []);
 
   useEffect(() => {
@@ -524,7 +544,8 @@ export function App() {
           if (previous) send(previous.text, previous.mode);
         }}
         onPlayback={(message) => void playMessage(message)} playbackId={playbackId}
-        playedIds={playedIds} onLights={() => focusTab('lights')} onHistory={() => goToMemory('History')} onScroll={setScrolled} />
+        playedIds={playedIds} nextGlance={nextGlance} voiceLabel={status?.kokoro.voice}
+        onOpenSchool={() => focusTab('school')} onLights={() => focusTab('lights')} onHistory={() => goToMemory('History')} onScroll={setScrolled} />
       <section id="lights" ref={lights} className="view sibling-view" role="tabpanel" aria-labelledby="tab-lights" hidden={tab !== 'lights'}
         tabIndex={0} onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}>
         {visited.has('lights') && <LightsView onToast={showToast} onLightStateChange={setLightState} />}

@@ -558,7 +558,39 @@
 .gxv .gxv-sync[data-refreshed="true"] { animation: gxv-sync-flash 600ms var(--gxv-ease); }
 @keyframes gxv-sync-flash { from { color: var(--gxv-ice); } }
 .gxv .gxv-refresh { background: transparent; border-color: transparent; box-shadow: none; }
-.gxv .gxv-next { display: grid; gap: 8px; }
+.gxv .gxv-light-head { display: flex; align-items: center; gap: 10px; }
+.gxv .gxv-light-orb {
+  width: 12px;
+  height: 12px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--gxv-pressed);
+  border: 1px solid var(--line-3, rgb(255 255 255 / 0.14));
+  transition: background var(--gxv-motion), box-shadow var(--gxv-motion);
+}
+.gxv .gxv-light-orb[data-on="true"] {
+  background: var(--swatch);
+  border-color: rgb(255 255 255 / 0.65);
+  box-shadow: 0 0 10px var(--swatch);
+}
+.gxv .gxv-scene-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 4px;
+  border-radius: 9px;
+  background: rgb(var(--scene-rgb) / 0.16);
+  border: 1px solid rgb(var(--scene-rgb) / 0.28);
+  color: var(--gxv-text);
+}
+.gxv .gxv-course-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 6px; }
+.gxv .gxv-next {
+  display: grid;
+  gap: 8px;
+  background: var(--grad-card-sheen, linear-gradient(180deg, rgba(255,255,255,0.035), transparent 42%)), var(--gxv-card);
+  border-color: rgba(186, 230, 253, 0.14);
+}
 .gxv .gxv-next .gxv-title { margin-bottom: 0; }
 .gxv .gxv-countdown-row { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
 .gxv .gxv-countdown {

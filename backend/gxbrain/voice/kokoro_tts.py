@@ -58,16 +58,26 @@ def clean_speech_text(text: str) -> str:
 
 
 class KokoroTTS:
-    def __init__(self, model_dir: Path, default_voice: str = "bm_george"):
-        self.model_path = model_dir / "kokoro-v1.0.onnx"
+    def __init__(self, model_dir: Path, default_voice: str = "bm_george", threads: int = 4):
+        int8_path = model_dir / "kokoro-v1.0.int8.onnx"
+        fp32_path = model_dir / "kokoro-v1.0.onnx"
+        self.model_path = int8_path if int8_path.is_file() else fp32_path
+        self._model_dir = model_dir
         self.voices_path = model_dir / "voices-v1.0.bin"
         self.default_voice = default_voice
+        self.threads = max(1, int(threads))
         self._kokoro: Kokoro | None = None
         self._load_lock = asyncio.Lock()
         self._inference_lock = asyncio.Lock()
 
+    def _resolve_model_path(self) -> Path:
+        int8_path = self._model_dir / "kokoro-v1.0.int8.onnx"
+        if int8_path.is_file():
+            self.model_path = int8_path
+        return self.model_path
+
     def model_files_present(self) -> bool:
-        return self.model_path.is_file() and self.voices_path.is_file()
+        return self._resolve_model_path().is_file() and self.voices_path.is_file()
 
     def is_ready(self) -> bool:
         return self._kokoro is not None
@@ -75,8 +85,24 @@ class KokoroTTS:
     def _load(self) -> None:
         if self._kokoro is None:
             from kokoro_onnx import Kokoro
-
-            self._kokoro = Kokoro(str(self.model_path), str(self.voices_path))
+            model_path = self._resolve_model_path()
+            kokoro = Kokoro(str(model_path), str(self.voices_path))
+            try:
+                import onnxruntime as ort
+                opts = ort.SessionOptions()
+                opts.intra_op_num_threads = self.threads
+                opts.inter_op_num_threads = 1
+                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+                kokoro.sess = ort.InferenceSession(
+                    str(model_path), sess_options=opts, providers=["CPUExecutionProvider"],
+                )
+            except Exception:
+                pass
+            self._kokoro = kokoro
+            try:
+                kokoro.create("Hi.", voice=self.default_voice, speed=1.0, lang=_LANGUAGES.get(self.default_voice[:1], "en-us"))
+            except Exception:
+                pass
 
     async def ensure_loaded(self) -> None:
         if not self.is_ready():

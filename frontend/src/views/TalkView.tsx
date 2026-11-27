@@ -45,6 +45,9 @@ interface Props {
   onPlayback: (message: TalkMessage) => void;
   playbackId: string | null;
   playedIds: ReadonlySet<string>;
+  nextGlance?: { label: string; meta: string } | null;
+  voiceLabel?: string;
+  onOpenSchool?: () => void;
   onLights: () => void;
   onHistory: () => void;
   onScroll: (scrolled: boolean) => void;
@@ -168,7 +171,15 @@ export function TalkView(props: Props) {
       <section id="talk" ref={viewRef} role="tabpanel" aria-labelledby="tab-talk" className="view talk-view"
         data-stage={docked ? 'docked' : 'hero'} data-input={textMode ? 'text' : 'voice'} onScroll={scroll} tabIndex={0}>
         {!docked ? <div className="talk-hero">
-          <div className="talk-greeting"><h1>{greeting()}</h1><p>Ask anything, or try a shortcut.</p></div>
+          <div className="talk-greeting">
+            <h1>{greeting()}</h1>
+            <p>Ask anything, or try a shortcut.</p>
+            {props.nextGlance && <button type="button" className="glance-pill" onClick={props.onOpenSchool}>
+              <span className="glance-dot" aria-hidden="true" />
+              <span className="glance-text">{props.nextGlance.label}</span>
+              <span className="glance-meta">{props.nextGlance.meta}</span>
+            </button>}
+          </div>
           {!textMode && <><div className="hero-core">{core}</div>
             <div className="shortcut-tray" data-hidden={hideChips || undefined}>{chips}</div>
             <button className="ice-ghost type-instead" onClick={() => openComposer()}><Keyboard size={16} />Type instead</button>

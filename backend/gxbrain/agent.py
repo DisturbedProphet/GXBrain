@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 from .claude_client import ClaudeError
 from .config import SettingsStore
+from .voice.audio import wav_to_mp3
 
 log = logging.getLogger(__name__)
 TORONTO = ZoneInfo("America/Toronto")
@@ -78,7 +79,12 @@ class Agent:
         now = datetime.now(TORONTO).strftime("%A, %B %d, %Y at %H:%M %Z")
         prompt = f"{persona}\n\nCurrent date and time in America/Toronto: {now}."
         if voice_mode:
-            prompt += "\nThis is a voice conversation. Use short, natural sentences."
+            prompt += (
+                "\nThis reply is being spoken aloud right now. Write pure spoken prose: no bullet "
+                "points, no markdown, no course codes or numbers (say Computers, Math, Laws, "
+                "Electricity, Applied Project). Lead with a short, direct first sentence so playback "
+                "starts immediately."
+            )
         facts = self.facts.for_prompt()
         if facts:
             prompt += f"\n\n{facts}"
@@ -144,11 +150,12 @@ class Agent:
                 start = perf_counter()
                 try:
                     wav = await self.tts.synthesize(clean, settings["kokoro_voice"], settings["kokoro_speed"])
+                    audio_bytes, mime = await wav_to_mp3(wav)
                 except Exception as exc:
                     log.warning("Skipping failed speech chunk: %s", exc)
                 else:
-                    emit("audio_chunk", seq=seq, text=clean, audio_b64=base64.b64encode(wav).decode("ascii"),
-                         mime="audio/wav")
+                    emit("audio_chunk", seq=seq, text=clean, audio_b64=base64.b64encode(audio_bytes).decode("ascii"),
+                         mime=mime)
                     seq += 1
                 finally:
                     tts_time += perf_counter() - start
