@@ -182,7 +182,7 @@ class ClaudeHaikuClient:
         env = os.environ.copy()
         if not env.get("CLAUDE_CODE_OAUTH_TOKEN") and not self._url:
             try:
-                token = self._token_file.read_text(encoding="utf-8").strip()
+                token = "".join(self._token_file.read_text(encoding="utf-8").split())
             except (OSError, ValueError):
                 token = ""
             if token:
