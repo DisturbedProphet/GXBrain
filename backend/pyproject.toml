@@ -9,7 +9,7 @@ description = "Personal voice assistant backend for GXBrain"
 requires-python = ">=3.11"
 dependencies = [
     "aiohttp>=3.9",
-    "bleak>=0.22",
+    "cryptography>=42.0",
     "faster-whisper>=1.1",
     "kokoro-onnx>=0.4",
     "numpy>=1.26",
@@ -17,6 +17,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+local-ble = ["bleak>=0.22"]
 test = ["pytest>=8"]
 
 [tool.setuptools.packages.find]

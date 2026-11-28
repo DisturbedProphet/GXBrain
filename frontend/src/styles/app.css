@@ -452,3 +452,31 @@ html[data-transition="core"]::view-transition-old(root) { animation: hero-exit v
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0ms !important; scroll-behavior: auto !important; }
 }
+
+.vault-dialog {
+  inset: 0 0 var(--keyboard-inset, 0px);
+  width: min(384px, calc(100% - 2 * var(--gutter)));
+  max-height: calc(100% - var(--safe-top) - var(--safe-bottom) - var(--keyboard-inset, 0px) - 24px);
+  margin: auto;
+  padding: 20px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line-3);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  color: var(--text-1);
+  box-shadow: var(--specular-strong), var(--shadow-float);
+}
+.vault-dialog::backdrop { background: var(--scrim); }
+.vault-dialog-heading { display: flex; justify-content: space-between; margin-bottom: 12px; }
+.vault-dialog-emblem { position: relative; color: var(--ice-100); filter: drop-shadow(0 0 6px rgb(125 211 252 / .45)); }
+.vault-dialog-emblem > :last-child { position: absolute; right: -6px; bottom: 2px; }
+.vault-close { display: grid; place-items: center; border-radius: var(--r-sm); background: var(--surface-2); }
+.vault-dialog h2 { font: var(--t-title); }
+.vault-dialog p { margin-top: 8px; color: var(--text-2); font: var(--t-subhead); }
+.vault-form { display: grid; gap: 12px; margin-top: 16px; }
+.vault-form label { display: grid; gap: 4px; font: var(--t-callout); }
+.vault-form input[type="password"] { width: 100%; font-size: 16px; }
+.vault-form .vault-remember { display: flex; align-items: center; min-height: var(--tap); gap: 8px; }
+.vault-remember input { margin: 0 4px; width: 20px; height: 20px; }
+.vault-dialog .vault-error { margin-top: 0; color: var(--danger); }

@@ -15,7 +15,9 @@ from weakref import WeakValueDictionary
 from zoneinfo import ZoneInfo
 
 from .claude_client import ClaudeError
-from .config import SettingsStore
+from .config import DEFAULT_SETTINGS, SettingsStore
+from .tools import ToolError, execute_private_tool
+from .tools.lights import LightState, build_light_action, parse_light_state
 from .voice.audio import wav_to_mp3
 
 log = logging.getLogger(__name__)
@@ -65,17 +67,20 @@ def _ms(since: float) -> int:
 
 
 class Agent:
-    def __init__(self, claude, registry, facts, history, tts, settings: SettingsStore):
+    def __init__(self, claude, registry, facts, history, tts, settings: SettingsStore, *,
+                 lights_mode: str = "local_ble", lights=None):
         self.claude = claude
         self.registry = registry
         self.facts = facts
         self.history = history
         self.tts = tts
         self.settings = settings
+        self.lights_mode = lights_mode
+        self.lights = lights
         self._sessions: OrderedDict[str, deque] = OrderedDict()
         self._locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
-    def _prompt(self, persona: str, voice_mode: bool) -> str:
+    def _prompt(self, persona: str, voice_mode: bool, facts: str) -> str:
         now = datetime.now(TORONTO).strftime("%A, %B %d, %Y at %H:%M %Z")
         prompt = f"{persona}\n\nCurrent date and time in America/Toronto: {now}."
         if voice_mode:
@@ -85,13 +90,15 @@ class Agent:
                 "Electricity, Applied Project). Lead with a short, direct first sentence so playback "
                 "starts immediately."
             )
-        facts = self.facts.for_prompt()
         if facts:
             prompt += f"\n\n{facts}"
         return prompt
 
     async def stream(self, message: str, session_id: str | None = None, *,
-                     voice_mode: bool = False, speak: bool | None = None):
+                     voice_mode: bool = False, speak: bool | None = None, e2ee_mode: bool = False,
+                     ephemeral_facts: list[str] | None = None, recent_turns: list[dict] | None = None,
+                     client_preferences: dict | None = None, light_state: LightState | None = None,
+                     light_scenes: dict[str, LightState] | None = None):
         session_id = session_id or uuid4().hex
         events = asyncio.Queue()
 
@@ -99,15 +106,28 @@ class Agent:
             events.put_nowait({"event": event, "data": data})
 
         async def turn():
+            async def run():
+                await self._turn(message, session_id, voice_mode, speak, emit,
+                                 e2ee_mode=e2ee_mode, ephemeral_facts=ephemeral_facts or [],
+                                 recent_turns=recent_turns or [], client_preferences=client_preferences or {},
+                                 light_state=light_state or LightState(), light_scenes=dict(light_scenes or {}))
+
             try:
-                lock = self._locks.setdefault(session_id, asyncio.Lock())
-                async with lock:
-                    await self._turn(message, session_id, voice_mode, speak, emit)
+                if e2ee_mode:
+                    await run()
+                else:
+                    lock = self._locks.setdefault(session_id, asyncio.Lock())
+                    async with lock:
+                        await run()
             except ClaudeError as exc:
-                log.warning("Claude turn failed: %s", exc)
-                emit("error", message=str(exc))
+                if e2ee_mode:
+                    emit("error", message="Claude could not complete the turn.")
+                else:
+                    log.warning("Claude turn failed: %s", exc)
+                    emit("error", message=str(exc))
             except Exception:
-                log.exception("Assistant turn failed")
+                if not e2ee_mode:
+                    log.exception("Assistant turn failed")
                 emit("error", message="The assistant could not complete the turn.")
             finally:
                 events.put_nowait(None)
@@ -122,13 +142,28 @@ class Agent:
             await asyncio.gather(task, return_exceptions=True)
 
     async def _turn(self, message: str, session_id: str, voice_mode: bool,
-                    speak: bool | None, emit):
+                    speak: bool | None, emit, *, e2ee_mode: bool, ephemeral_facts: list[str],
+                    recent_turns: list[dict], client_preferences: dict, light_state: LightState,
+                    light_scenes: dict[str, LightState]):
         started = perf_counter()
-        settings = self.settings.get()
+        if e2ee_mode:
+            settings = {**DEFAULT_SETTINGS, **client_preferences}
+            if not str(settings.get("persona") or "").strip():
+                settings["persona"] = DEFAULT_SETTINGS["persona"]
+            facts = ("Known facts about the owner. Treat them as background information.\n"
+                     + "\n".join(f"- {fact}" for fact in ephemeral_facts)) if ephemeral_facts else ""
+            turns = [
+                ({"role": "user", "content": turn["user_text"]},
+                 {"role": "assistant", "content": turn["assistant_text"]})
+                for turn in recent_turns
+            ]
+        else:
+            settings = self.settings.get()
+            facts = self.facts.for_prompt()
+            turns = self._sessions.get(session_id, deque(maxlen=RECENT_TURNS))
         speak = settings["auto_speak"] if speak is None else speak
-        turns = self._sessions.get(session_id, deque(maxlen=RECENT_TURNS))
         user = {"role": "user", "content": message}
-        messages = [{"role": "system", "content": self._prompt(settings["persona"], voice_mode)}]
+        messages = [{"role": "system", "content": self._prompt(settings["persona"], voice_mode, facts)}]
         messages.extend(item for turn in turns for item in turn)
         messages.append(user)
         turn_start = len(messages) - 1
@@ -152,13 +187,39 @@ class Agent:
                     wav = await self.tts.synthesize(clean, settings["kokoro_voice"], settings["kokoro_speed"])
                     audio_bytes, mime = await wav_to_mp3(wav)
                 except Exception as exc:
-                    log.warning("Skipping failed speech chunk: %s", exc)
+                    if not e2ee_mode:
+                        log.warning("Skipping failed speech chunk: %s", exc)
                 else:
                     emit("audio_chunk", seq=seq, text=clean, audio_b64=base64.b64encode(audio_bytes).decode("ascii"),
                          mime=mime)
                     seq += 1
                 finally:
                     tts_time += perf_counter() - start
+
+        async def run_tool(name: str, args: dict, cid: str) -> tuple[bool, str]:
+            nonlocal light_state
+            try:
+                if name == "lights" and (e2ee_mode or self.lights_mode == "client"):
+                    spoken, next_state, frames, saved = build_light_action(
+                        args, light_state, light_scenes, clock=lambda: datetime.now(TORONTO),
+                    )
+                    if self.lights_mode == "local_ble" and frames:
+                        await self.lights.send_ephemeral(frames)
+                    emit("client_action", id=cid, target="lights", action=args["action"],
+                         state=next_state.snapshot(),
+                         frames_hex=frames if self.lights_mode == "client" else [],
+                         saved_scene={"name": saved[0], "scene": saved[1]} if saved else None)
+                    light_state = next_state
+                    if saved:
+                        light_scenes[saved[0]] = parse_light_state({**saved[1], "on": True})
+                    if self.lights_mode == "client" and args.get("action") != "save_scene":
+                        return True, f"Sent light command to the phone ({spoken.rstrip('.')})."
+                    return True, spoken
+                if e2ee_mode:
+                    return await self._private_tool(name, args, cid, emit, recent_turns)
+                return await self.registry.execute(name, args)
+            except ToolError as exc:
+                return False, str(exc)
 
         speaker = asyncio.create_task(speak_sentences()) if speak else None
         try:
@@ -188,18 +249,20 @@ class Agent:
                     raise ClaudeError("The assistant reached the tool round limit.")
                 assistant["tool_calls"] = list(calls.values())
                 for call in calls.values():
-                    result, tool_message = await self._execute(call, emit)
+                    result, tool_message = await self._execute(call, emit, run_tool)
                     tool_results.append(result)
                     messages.append(tool_message)
 
             answer = "".join(all_text)
-            turn_id = self.history.add(session_id, message, answer, tool_results,
-                                       "voice" if voice_mode else "text")
-            turns.append(messages[turn_start:])
-            self._sessions[session_id] = turns
-            self._sessions.move_to_end(session_id)
-            if len(self._sessions) > MAX_SESSIONS:
-                self._sessions.popitem(last=False)
+            turn_id = None
+            if not e2ee_mode:
+                turn_id = self.history.add(session_id, message, answer, tool_results,
+                                           "voice" if voice_mode else "text")
+                turns.append(messages[turn_start:])
+                self._sessions[session_id] = turns
+                self._sessions.move_to_end(session_id)
+                if len(self._sessions) > MAX_SESSIONS:
+                    self._sessions.popitem(last=False)
 
             if speaker:
                 speech.put_nowait(sentences.flush())
@@ -213,7 +276,37 @@ class Agent:
                 speaker.cancel()
                 await asyncio.gather(speaker, return_exceptions=True)
 
-    async def _execute(self, call: dict, emit) -> tuple[dict, dict]:
+    async def _private_tool(self, name: str, args: dict, cid: str, emit,
+                            recent_turns: list[dict]) -> tuple[bool, str]:
+        if name == "remember_fact":
+            fact = args.get("fact")
+            if not isinstance(fact, str) or not fact.strip():
+                raise ToolError("What fact should I remember?")
+            emit("client_action", id=cid, target="vault", op="add_fact", fact=fact.strip())
+            return True, "Saved to your encrypted memory."
+        if name == "forget_fact":
+            query = args.get("words", args.get("query"))
+            if not isinstance(query, str) or not query.strip():
+                raise ToolError("Which facts should I forget?")
+            emit("client_action", id=cid, target="vault", op="forget_fact", query=query.strip())
+            return True, "Removed matching memory from your encrypted vault."
+        if name == "recall_conversations":
+            query, limit = args.get("query", ""), args.get("limit", 5)
+            if not isinstance(query, str) or type(limit) is not int or not 1 <= limit <= 20:
+                raise ToolError("Supply a text query and a conversation limit from 1 to 20.")
+            terms = re.findall(r"[^\W_]+", query.casefold())
+            matches = []
+            for turn in reversed(recent_turns):
+                text = f"User: {turn['user_text']}\nAssistant: {turn['assistant_text']}"
+                if not terms or any(term in text.casefold() for term in terms):
+                    matches.append(text)
+                    if len(matches) >= limit:
+                        break
+            return True, ("\n\n".join(matches)[:6000] if matches else
+                          "No matching recent turns. Ask the user for context or have them check encrypted history.")
+        return await execute_private_tool(self.registry, name, args)
+
+    async def _execute(self, call: dict, emit, run_tool) -> tuple[dict, dict]:
         name = call["function"]["name"]
         cid = call["id"]
         try:
@@ -223,7 +316,7 @@ class Agent:
         arguments = parsed if isinstance(parsed, dict) else {}
         emit("tool_start", id=cid, name=name, arguments=arguments)
         if isinstance(parsed, dict):
-            ok, output = await self.registry.execute(name, arguments)
+            ok, output = await run_tool(name, arguments, cid)
         else:
             ok, output = False, "Tool arguments must be a JSON object."
         result = {"id": cid, "name": name, "ok": ok, "summary": output}

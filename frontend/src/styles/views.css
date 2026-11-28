@@ -892,3 +892,32 @@
     scroll-behavior: auto !important;
   }
 }
+
+.gxv .gxv-bluetooth { color: var(--ice-200); }
+.gxv-bluetooth svg { flex: none; }
+.gxv .gxv-pair-strip { margin-top: -4px; }
+.gxv .gxv-security { padding: 0 12px; }
+.gxv-security-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding-block: 12px;
+}
+.gxv-security-row + .gxv-security-row,
+.gxv-security-secrets { border-top: 1px solid var(--line-1); }
+.gxv-security-badge {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-sm);
+  background: var(--surface-2);
+  color: var(--ice-200);
+}
+.gxv-security-badge[data-active="true"] { border-color: var(--line-ice); box-shadow: var(--glow-xs); }
+.gxv-security-row strong, .gxv-security-secrets strong { font: var(--t-callout); }
+.gxv-security-secrets { padding-block: 12px; }
+.gxv .gxv-security-secrets .gxv-form { margin-top: 8px; }
+.gxv .gxv-secrets-error { color: var(--danger); }

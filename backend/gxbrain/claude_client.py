@@ -7,6 +7,7 @@ import logging
 import os
 import shutil
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -162,10 +163,11 @@ class BridgeUnavailable(ClaudeError):
 class ClaudeHaikuClient:
     def __init__(self, mac_url: str = "",
                  token_file: Path = Path("~/.local/share/gxbrain/claude-oauth.token"),
-                 *, claude_bin: str = ""):
+                 *, claude_bin: str = "", token_provider: Callable[[], str | None] | None = None):
         self._url = (mac_url or "").strip().rstrip("/")
         self._token_file = Path(token_file).expanduser()
         self._claude_bin = (claude_bin or "").strip()
+        self._token_provider = token_provider
 
     def _find_binary(self) -> str | None:
         if self._claude_bin:
@@ -180,20 +182,24 @@ class ClaudeHaikuClient:
 
     def _cli_env(self) -> dict[str, str]:
         env = os.environ.copy()
-        if not env.get("CLAUDE_CODE_OAUTH_TOKEN") and not self._url:
-            try:
-                token = "".join(self._token_file.read_text(encoding="utf-8").split())
-            except (OSError, ValueError):
-                token = ""
-            if token:
-                env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+        token = self._provided_token()
+        if not token and not env.get("CLAUDE_CODE_OAUTH_TOKEN") and not self._url:
+            token = "".join(self._file_token().split())
+        if token:
+            env["CLAUDE_CODE_OAUTH_TOKEN"] = token
         return env
 
-    def _headers(self) -> dict:
+    def _provided_token(self) -> str:
+        return (self._token_provider() or "").strip() if self._token_provider else ""
+
+    def _file_token(self) -> str:
         try:
-            token = self._token_file.read_text().strip()
+            return self._token_file.read_text(encoding="utf-8").strip()
         except (OSError, ValueError):
-            token = ""
+            return ""
+
+    def _headers(self) -> dict:
+        token = self._provided_token() or self._file_token() or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
         return {"Authorization": f"Bearer {token}"} if token else {}
 
     @staticmethod
@@ -283,13 +289,20 @@ class ClaudeHaikuClient:
             raise ClaudeError("The connection to the Claude bridge ended during the reply.") from exc
 
     async def _local_lines(self, binary: str, payload: dict) -> AsyncIterator[bytes]:
+        # Pass system instructions + facts via stdin (never argv) so decrypted E2EE facts
+        # never appear in /proc/<pid>/cmdline or hit Linux's 128 KiB single-arg limit.
+        combined_stdin = (
+            f"<system_instructions>\n{payload['system']}\n</system_instructions>\n\n"
+            f"{payload['prompt']}"
+        )
         with TemporaryDirectory(prefix="gxbrain-claude-") as workdir:
             try:
                 process = await asyncio.create_subprocess_exec(
                     binary, "-p", "--model", MODEL, "--effort", "low",
                     "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                     "--tools", "", "--strict-mcp-config", "--setting-sources", "",
-                    "--no-session-persistence", "--system-prompt", payload["system"],
+                    "--no-session-persistence",
+                    "--system-prompt", "Follow the <system_instructions> block in the input carefully.",
                     cwd=workdir, env=self._cli_env(),
                     stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE, limit=1024 * 1024,
@@ -298,7 +311,7 @@ class ClaudeHaikuClient:
                 raise ClaudeError(f"Could not start Claude Code on GX10: {exc}") from exc
             try:
                 try:
-                    process.stdin.write(payload["prompt"].encode("utf-8"))
+                    process.stdin.write(combined_stdin.encode("utf-8"))
                     await process.stdin.drain()
                 except (BrokenPipeError, ConnectionResetError):
                     pass
@@ -384,7 +397,7 @@ class ClaudeHaikuClient:
                         why = str(event.get("result") or event.get("subtype") or "it failed")
                         if not started:
                             raise ClaudeError(f"Claude Code: {why}")
-                        log.warning("claude code failed mid-reply: %s", why)
+                        log.warning("Claude Code failed mid-reply")
                         break
                     if not streamed:   # no partial messages: the whole reply at once
                         text = split.feed(str(event.get("result") or ""))

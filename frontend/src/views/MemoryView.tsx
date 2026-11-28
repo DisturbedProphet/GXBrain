@@ -1,21 +1,31 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent } from 'react';
-import { Activity, Brain, Check, ChevronDown, CircleX, History, Play, Plus, RefreshCw, Search, Square, Trash2 } from 'lucide-react';
+import { Activity, Bluetooth, Brain, Check, ChevronDown, CircleX, History, Play, Plus, RefreshCw, Search, ShieldCheck, Square, Trash2 } from 'lucide-react';
 import {
   addKnowledge, clearAllHistory, deleteHistoryTurn, deleteKnowledge, fetchHistory,
-  fetchKnowledge, fetchSettings, fetchStatus, fetchVoices, patchSettings, synthesizeTts,
+  fetchKnowledge, fetchSettings, fetchStatus, fetchVoices, patchSettings, synthesizeTts, unlockSealedSecrets,
 } from '../lib/api';
-import type { HistoryTurn, SettingsData, SystemStatus, VoiceInfo } from '../lib/types';
+import { lightTransport } from '../lib/keepsmile';
+import { useVault, vault } from '../lib/vault';
+import type { HistoryTurn, SettingsData, SystemStatus, VaultHistoryTurn, VoiceInfo } from '../lib/types';
 import '../styles/views.css';
 
 export interface MemoryViewProps {
   onToast: (msg: string, tone?: 'info' | 'error') => void;
   onVoiceChanged?: (voice: string, speed: number) => void;
+  mustUnlock: boolean;
+  onOpenVault: () => void;
+  onLockVault: () => void;
+  onSecretsUnlocked: () => void;
+}
+
+interface MemoryDataProps {
+  onToast: MemoryViewProps['onToast'];
+  encrypted: boolean;
 }
 
 const tabs = ['Facts', 'History', 'Voice', 'Status'] as const;
 type Segment = typeof tabs[number];
-type Toast = MemoryViewProps['onToast'];
 const nowFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const monthFormat = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
 const speedMin = 0.75;
@@ -37,8 +47,10 @@ function LoadError({ message, retry }: { message: string; retry: () => void }) {
   </div>;
 }
 
-function Facts({ onToast }: { onToast: Toast }) {
-  const [facts, setFacts] = useState<string[]>();
+function Facts({ onToast, encrypted }: MemoryDataProps) {
+  useVault();
+  const [legacyFacts, setFacts] = useState<string[]>();
+  const facts = encrypted ? vault.getFacts() : legacyFacts;
   const [draft, setDraft] = useState('');
   const [editing, setEditing] = useState<string>();
   const [editDraft, setEditDraft] = useState('');
@@ -64,12 +76,12 @@ function Facts({ onToast }: { onToast: Toast }) {
   }
 
   useEffect(() => {
-    void load();
+    if (!encrypted) void load();
     return () => {
       lifecycle.current++;
       clearTimeout(undoTimer.current);
     };
-  }, []);
+  }, [encrypted]);
 
   async function save(value: string, previous?: string) {
     const fact = value.trim().replace(/^[-*+]\s+/, '').replace(/\s+/g, ' ');
@@ -86,13 +98,18 @@ function Facts({ onToast }: { onToast: Toast }) {
     writing.current = true;
     setBusy(true);
     try {
-      const inserted = await addKnowledge(fact);
-      if (!inserted.ok || !inserted.facts.includes(fact)) throw new Error('Fact could not be saved');
-      if (at === lifecycle.current) setFacts(inserted.facts);
-      if (previous) {
-        const removed = await deleteKnowledge(previous);
-        if (!removed.ok) throw new Error('The original fact could not be removed');
-        if (at === lifecycle.current) setFacts(removed.facts);
+      if (encrypted) {
+        if (previous) await vault.replaceFact(previous, fact);
+        else await vault.addFact(fact);
+      } else {
+        const inserted = await addKnowledge(fact);
+        if (!inserted.ok || !inserted.facts.includes(fact)) throw new Error('Fact could not be saved');
+        if (at === lifecycle.current) setFacts(inserted.facts);
+        if (previous) {
+          const removed = await deleteKnowledge(previous);
+          if (!removed.ok) throw new Error('The original fact could not be removed');
+          if (at === lifecycle.current) setFacts(removed.facts);
+        }
       }
       if (at !== lifecycle.current) return;
       setAdded(fact);
@@ -114,10 +131,13 @@ function Facts({ onToast }: { onToast: Toast }) {
     writing.current = true;
     setBusy(true);
     try {
-      const result = await deleteKnowledge(fact);
-      if (!result.ok) throw new Error('Fact could not be deleted');
+      if (encrypted) await vault.deleteFact(fact);
+      else {
+        const result = await deleteKnowledge(fact);
+        if (!result.ok) throw new Error('Fact could not be deleted');
+        if (at === lifecycle.current) setFacts(result.facts);
+      }
       if (at !== lifecycle.current) return;
-      setFacts(result.facts);
       setRevealed(undefined);
       setDeleted(fact);
       clearTimeout(undoTimer.current);
@@ -210,14 +230,18 @@ function Highlight({ text, query }: { text: string; query: string }) {
     index % 2 ? <mark key={index}>{piece}</mark> : <Fragment key={index}>{piece}</Fragment>);
 }
 
-function ConversationHistory({ onToast }: { onToast: Toast }) {
+type DisplayTurn = HistoryTurn | VaultHistoryTurn;
+
+function ConversationHistory({ onToast, encrypted }: MemoryDataProps) {
+  useVault();
   const [query, setQuery] = useState('');
-  const [turns, setTurns] = useState<HistoryTurn[]>();
-  const [loading, setLoading] = useState(true);
+  const [legacyTurns, setTurns] = useState<HistoryTurn[]>();
+  const turns = encrypted ? vault.getHistory(query) : legacyTurns;
+  const [loading, setLoading] = useState(!encrypted);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
-  const [expanded, setExpanded] = useState<number>();
+  const [expanded, setExpanded] = useState<DisplayTurn['id']>();
   const dialog = useRef<HTMLDialogElement>(null);
   const lifecycle = useRef(0);
   const input = useRef<HTMLInputElement>(null);
@@ -225,6 +249,7 @@ function ConversationHistory({ onToast }: { onToast: Toast }) {
   useEffect(() => () => { lifecycle.current++; }, []);
 
   useEffect(() => {
+    if (encrypted) return;
     let active = true;
     setLoading(true);
     setFailed(false);
@@ -242,15 +267,20 @@ function ConversationHistory({ onToast }: { onToast: Toast }) {
       active = false;
       clearTimeout(delay);
     };
-  }, [query, refresh]);
+  }, [query, refresh, encrypted]);
 
-  async function remove(id?: number) {
+  async function remove(id?: DisplayTurn['id']) {
     if (busy) return;
     const at = lifecycle.current;
     setBusy(true);
     try {
-      const result = id === undefined ? await clearAllHistory() : await deleteHistoryTurn(id);
-      if (!result.ok) throw new Error('Deletion failed');
+      if (encrypted) {
+        if (id === undefined) await vault.clearHistory();
+        else await vault.deleteHistoryTurn(String(id));
+      } else {
+        const result = id === undefined ? await clearAllHistory() : await deleteHistoryTurn(Number(id));
+        if (!result.ok) throw new Error('Deletion failed');
+      }
       if (at !== lifecycle.current) return;
       if (id === undefined) {
         dialog.current?.close();
@@ -266,7 +296,7 @@ function ConversationHistory({ onToast }: { onToast: Toast }) {
     }
   }
 
-  const groups = new Map<string, HistoryTurn[]>();
+  const groups = new Map<string, DisplayTurn[]>();
   for (const turn of [...(turns ?? [])].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0))) {
     const group = historyGroup(Date.parse(turn.at));
     const rows = groups.get(group);
@@ -332,7 +362,7 @@ function ConversationHistory({ onToast }: { onToast: Toast }) {
   </div>;
 }
 
-function VoiceSettings({ onToast, onVoiceChanged }: MemoryViewProps) {
+function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps & Pick<MemoryViewProps, 'onVoiceChanged'>) {
   const [settings, setSettings] = useState<SettingsData>();
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
   const [accent, setAccent] = useState('');
@@ -350,7 +380,7 @@ function VoiceSettings({ onToast, onVoiceChanged }: MemoryViewProps) {
     const at = lifecycle.current;
     setFailed(false);
     try {
-      const [preferences, catalog] = await Promise.all([fetchSettings(), fetchVoices()]);
+      const [preferences, catalog] = await Promise.all([encrypted ? vault.getSettings() : fetchSettings(), fetchVoices()]);
       if (at !== lifecycle.current) return;
       setSettings(preferences);
       setVoices(catalog.voices);
@@ -393,7 +423,7 @@ function VoiceSettings({ onToast, onVoiceChanged }: MemoryViewProps) {
     savingRef.current = true;
     setSaving(true);
     try {
-      const updated = await patchSettings(patch);
+      const updated = await (encrypted ? vault.updateSettings(patch) : patchSettings(patch));
       if (patch.kokoro_voice !== undefined || patch.kokoro_speed !== undefined) {
         onVoiceChanged?.(updated.kokoro_voice, updated.kokoro_speed);
       }
@@ -539,7 +569,16 @@ function VoiceSettings({ onToast, onVoiceChanged }: MemoryViewProps) {
   </div>;
 }
 
-function ServiceStatus() {
+type StatusProps = Pick<MemoryViewProps, 'onOpenVault' | 'onLockVault' | 'onSecretsUnlocked' | 'onToast'>;
+type NativeBluetooth = Awaited<ReturnType<NonNullable<Window['gxbrainNative']>['bluetoothStatus']>>;
+
+function ServiceStatus({ onOpenVault, onLockVault, onSecretsUnlocked, onToast }: StatusProps) {
+  const { phase } = useVault();
+  const transport = lightTransport.getTransportInfo();
+  const [bluetooth, setBluetooth] = useState<NativeBluetooth>();
+  const [passphrase, setPassphrase] = useState('');
+  const [secretError, setSecretError] = useState('');
+  const [unlocking, setUnlocking] = useState(false);
   const [status, setStatus] = useState<SystemStatus>();
   const [checked, setChecked] = useState<number>();
   const [loading, setLoading] = useState(true);
@@ -549,6 +588,11 @@ function ServiceStatus() {
   async function refresh() {
     const id = ++request.current;
     setLoading(true);
+    if (typeof window.gxbrainNative?.bluetoothStatus === 'function') {
+      void window.gxbrainNative.bluetoothStatus().then(value => {
+        if (id === request.current) setBluetooth(value);
+      }).catch(() => {});
+    }
     try {
       const result = await fetchStatus();
       if (id !== request.current) return;
@@ -580,8 +624,38 @@ function ServiceStatus() {
     };
   }, []);
 
-  if (!status) return failed ? <LoadError message="Couldn’t load service status." retry={refresh} />
-    : <p className="gxv-muted" role="status">Checking services…</p>;
+  async function unlockSecrets(event: FormEvent) {
+    event.preventDefault();
+    if (!passphrase || unlocking) return;
+    setUnlocking(true);
+    setSecretError('');
+    try {
+      const result = await unlockSealedSecrets(passphrase);
+      if (!result.ok || !result.unlocked) throw new Error('Couldn’t unlock the sealed secrets.');
+      setPassphrase('');
+      onToast('Sealed secrets unlocked');
+      onSecretsUnlocked();
+      void refresh();
+    } catch (error) {
+      setSecretError(error instanceof Error ? error.message : 'Couldn’t unlock the sealed secrets.');
+    } finally {
+      setUnlocking(false);
+    }
+  }
+
+  const vaultRow = <div className="gxv-security-row">
+    <span className="gxv-security-badge" data-active={phase === 'unlocked'}><ShieldCheck size={19} aria-hidden="true" /></span>
+    <div><strong>Zero-Knowledge E2EE Vault</strong>
+      <p className="gxv-caption">{{ checking: 'Checking…', unavailable: 'Unavailable on this server', error: 'Couldn’t check vault', uninitialized: 'Ready to set up', locked: 'Locked', unlocked: 'Unlocked on this device' }[phase]}</p>
+    </div>
+    {phase !== 'checking' && phase !== 'unavailable' && <button className="gxv-button" onClick={phase === 'unlocked' ? onLockVault : onOpenVault}>
+      {phase === 'unlocked' ? 'Lock Vault' : phase === 'uninitialized' ? 'Set Up' : 'Unlock Vault'}
+    </button>}
+  </div>;
+
+  if (!status) return <div className="gxv-stack"><section className="gxv-card gxv-security">{vaultRow}</section>
+    {failed ? <LoadError message="Couldn’t load service status." retry={refresh} />
+    : <p className="gxv-muted" role="status">Checking services…</p>}</div>;
 
   const sync = Date.parse(status.fol.last_sync_at ?? '');
   const stale = !Number.isFinite(sync) || (checked ?? Date.now()) - sync > 6 * 60 * 60 * 1000;
@@ -596,10 +670,14 @@ function ServiceStatus() {
       value: status.fol.available ? `${stale ? 'Sync overdue · ' : ''}${status.fol.courses_count} courses · ${status.fol.upcoming_count} due` : 'Snapshot unavailable' },
     { id: 'search', name: 'SearXNG Search', tone: status.searxng.reachable ? 'ok' : 'error',
       value: status.searxng.reachable ? 'Reachable' : 'Unavailable' },
-    { id: 'lights', name: 'KeepSmile BLE Lights', tone: status.lights.address ? 'neutral' : 'warn',
-      value: status.lights.address ? `Configured · ${status.lights.state.on ? 'On' : 'Off'}` : 'Address unavailable' },
-    { id: 'knowledge', name: 'Knowledge Base', tone: 'ok',
-      value: `${status.knowledge.facts_count} facts · ${status.knowledge.turns_count} turns` },
+    ...(status.lights.mode === 'client' ? [] : [{
+      id: 'lights', name: 'KeepSmile BLE Lights', tone: status.lights.address ? 'neutral' : 'warn',
+      value: status.lights.address ? `Configured · ${status.lights.state.on ? 'On' : 'Off'}` : 'Address unavailable',
+    }]),
+    ...(status.e2ee?.required || status.e2ee?.vault_initialized || phase === 'unlocked' ? [] : [{
+      id: 'knowledge', name: 'Knowledge Base', tone: 'ok',
+      value: `${status.knowledge.facts_count} facts · ${status.knowledge.turns_count} turns`,
+    }]),
   ];
   const issues = rows.filter(row => row.tone === 'warn' || row.tone === 'error').length;
   return <div className="gxv-stack">
@@ -613,6 +691,31 @@ function ServiceStatus() {
         <RefreshCw size={19} className={loading ? 'gxv-spin' : ''} />
       </button>
     </section>
+    <section className="gxv-card gxv-security">
+      {vaultRow}
+      <div className="gxv-security-row">
+        <span className="gxv-security-badge"><Bluetooth size={19} aria-hidden="true" /></span>
+        <div><strong>Phone Bluetooth</strong>
+          <p className="gxv-caption">{transport.label}
+            {transport.mode === 'web-ble' && transport.paired && ' · Paired'}
+            {transport.mode === 'native' && bluetooth && ({ poweredOn: ` · ${bluetooth.connectedDevice ?? 'Ready'}`, poweredOff: ' · Off', unauthorized: ' · Permission needed', unsupported: ' · Unavailable', unknown: '' }[bluetooth.state])}
+          </p>
+        </div>
+      </div>
+      {status.e2ee?.secrets_sealed && <div className="gxv-security-secrets">
+        <strong>Sealed Secrets</strong>
+        {status.e2ee.secrets_unlocked ? <p className="gxv-caption">Unlocked on server</p> :
+          <form className="gxv-form" onSubmit={unlockSecrets}>
+            <label htmlFor="gxv-sealed-passphrase">Server secrets passphrase</label>
+            <div className="gxv-input-row">
+              <input id="gxv-sealed-passphrase" type="password" required autoComplete="off" value={passphrase}
+                onChange={event => { setPassphrase(event.target.value); setSecretError(''); }} />
+              <button className="gxv-button" disabled={unlocking || !passphrase}>{unlocking ? 'Unlocking…' : 'Unlock'}</button>
+            </div>
+            {secretError && <p className="gxv-secrets-error" role="alert">{secretError}</p>}
+          </form>}
+      </div>}
+    </section>
     <div className="gxv-card gxv-list">
       {rows.map(row => <div className="gxv-list-row gxv-status-row" tabIndex={-1} id={`gxv-service-${row.id}`} key={row.id}>
         <span className="gxv-dot" data-tone={row.tone} /><strong>{row.name}</strong>
@@ -623,7 +726,10 @@ function ServiceStatus() {
   </div>;
 }
 
-export function MemoryView({ onToast, onVoiceChanged }: MemoryViewProps) {
+export function MemoryView({ onToast, onVoiceChanged, mustUnlock, onOpenVault, onLockVault, onSecretsUnlocked }: MemoryViewProps) {
+  const { phase } = useVault();
+  const encrypted = phase === 'unlocked';
+  const showData = encrypted || (!mustUnlock && (phase === 'uninitialized' || phase === 'unavailable'));
   const [tab, setTab] = useState(initialTab);
   const index = tabs.indexOf(tab);
 
@@ -655,10 +761,17 @@ export function MemoryView({ onToast, onVoiceChanged }: MemoryViewProps) {
       </div>
     </div>
     <div className="gxv-memory-panel" role="tabpanel" id={`gxv-memory-panel-${tab}`} aria-labelledby={`gxv-memory-tab-${tab}`}>
-      {tab === 'Facts' && <Facts onToast={onToast} />}
-      {tab === 'History' && <ConversationHistory onToast={onToast} />}
-      {tab === 'Voice' && <VoiceSettings onToast={onToast} onVoiceChanged={onVoiceChanged} />}
-      {tab === 'Status' && <ServiceStatus />}
+      {tab === 'Status' ? <ServiceStatus {...{ onOpenVault, onLockVault, onSecretsUnlocked, onToast }} /> :
+        showData ? <Fragment key={encrypted ? 'vault' : 'legacy'}>
+          {tab === 'Facts' && <Facts onToast={onToast} encrypted={encrypted} />}
+          {tab === 'History' && <ConversationHistory onToast={onToast} encrypted={encrypted} />}
+          {tab === 'Voice' && <VoiceSettings onToast={onToast} onVoiceChanged={onVoiceChanged} encrypted={encrypted} />}
+        </Fragment> : <div className="gxv-card gxv-stack">
+          <p role="status">{phase === 'checking' ? 'Checking vault…' : 'Open your vault to see your saved data.'}</p>
+          {phase !== 'checking' && <button className="gxv-button" onClick={onOpenVault}>
+            <ShieldCheck size={18} /> {phase === 'uninitialized' ? 'Set Up Vault' : 'Open Vault'}
+          </button>}
+        </div>}
     </div>
   </div>;
 }

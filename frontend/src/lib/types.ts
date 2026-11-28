@@ -93,7 +93,14 @@ export interface SystemStatus {
   searxng: {
     reachable: boolean;
   };
+  e2ee?: {
+    required: boolean;
+    vault_initialized: boolean;
+    secrets_sealed: boolean;
+    secrets_unlocked: boolean;
+  };
   lights: {
+    mode?: 'client' | 'local_ble';
     address: string;
     state: LightState;
   };
@@ -225,16 +232,73 @@ export interface HistoryTurn {
 }
 
 export interface ChatStreamCallbacks {
+  onClientAction?: (action: ClientAction) => void;
   onSession?: (sessionId: string) => void;
   onToolStart?: (tool: { id: string; name: string; arguments: Record<string, unknown> }) => void;
   onToolResult?: (result: { id: string; name: string; ok: boolean; summary: string }) => void;
   onDelta?: (text: string) => void;
   onAudioChunk?: (chunk: { seq: number; text: string; audio_b64: string; mime: string }) => void;
   onDone?: (payload: {
-    turn_id: number;
+    turn_id?: number;
     text: string;
     tools: Array<{ id?: string; name: string; ok?: boolean; summary?: string }>;
     timings?: { llm_ms?: number; tts_ms?: number; total_ms?: number };
   }) => void;
   onError?: (message: string) => void;
+}
+
+export type VaultNamespace = 'facts' | 'history' | 'scenes' | 'settings';
+export interface CipherPacket { iv: string; ciphertext: string }
+export interface VaultItem extends CipherPacket { id: string; updated_at: string }
+export interface VaultMetaInput {
+  salt: string;
+  iterations: 600000;
+  canary_iv: string;
+  canary_ct: string;
+}
+export type VaultMeta = { initialized: false } | (VaultMetaInput & {
+  initialized: true;
+  version: 1;
+  updated_at: string;
+});
+
+export interface VaultHistoryTurn extends Omit<HistoryTurn, 'id' | 'mode'> {
+  id: string;
+  mode: 'text' | 'voice';
+}
+
+export interface ChatRequest {
+  message: string;
+  session_id?: string;
+  voice_mode?: boolean;
+  speak?: boolean;
+  e2ee_mode?: boolean;
+  ephemeral_facts?: string[];
+  recent_turns?: Pick<HistoryTurn, 'user_text' | 'assistant_text'>[];
+  client_preferences?: Pick<SettingsData, 'kokoro_voice' | 'kokoro_speed' | 'persona'>;
+  light_state?: LightState;
+  light_scenes?: Record<string, LightScene>;
+}
+
+export type ClientAction =
+  | { id: string; target: 'lights'; action: string; state: LightState; frames_hex: string[];
+      saved_scene?: { name: string; scene: LightScene } | null }
+  | { id: string; target: 'vault'; op: 'add_fact'; fact: string }
+  | { id: string; target: 'vault'; op: 'forget_fact'; query: string };
+
+export interface GXBrainNativeBridge {
+  readonly platform: 'ios';
+  readonly version: string;
+  sendLightFrames(framesHex: string[], deviceNamePrefix?: string): Promise<{ ok: boolean; deviceName?: string; error?: string }>;
+  bluetoothStatus(): Promise<{
+    state: 'poweredOn' | 'poweredOff' | 'unauthorized' | 'unsupported' | 'unknown';
+    connectedDevice?: string;
+  }>;
+  keychainGet(key: string): Promise<string | null>;
+  keychainSet(key: string, value: string): Promise<boolean>;
+  keychainDelete(key: string): Promise<boolean>;
+}
+
+declare global {
+  interface Window { gxbrainNative?: GXBrainNativeBridge }
 }

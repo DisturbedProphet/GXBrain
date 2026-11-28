@@ -1,5 +1,12 @@
 import type {
+  ChatRequest,
   ChatStreamCallbacks,
+  CipherPacket,
+  ClientAction,
+  VaultItem,
+  VaultMeta,
+  VaultMetaInput,
+  VaultNamespace,
   FolCourseDetail,
   FolSummary,
   FolTopicContent,
@@ -94,7 +101,7 @@ export async function transcribeAudio(blob: Blob): Promise<{ text: string; stt_m
 }
 
 export async function streamChat(
-  payload: { message: string; session_id?: string; voice_mode?: boolean; speak?: boolean },
+  payload: ChatRequest,
   callbacks: ChatStreamCallbacks,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -159,6 +166,14 @@ export async function streamChat(
           summary: String(parsed.summary ?? ''),
         });
         break;
+      case 'client_action': {
+        if (typeof parsed?.id !== 'string') break;
+        const lights = parsed.target === 'lights' && Array.isArray(parsed.frames_hex) && parsed.state;
+        const fact = parsed.target === 'vault' && parsed.op === 'add_fact' && typeof parsed.fact === 'string';
+        const forget = parsed.target === 'vault' && parsed.op === 'forget_fact' && typeof parsed.query === 'string';
+        if (lights || fact || forget) callbacks.onClientAction?.(parsed as unknown as ClientAction);
+        break;
+      }
       case 'delta':
         if (typeof parsed.text === 'string') callbacks.onDelta?.(parsed.text);
         break;
@@ -172,7 +187,7 @@ export async function streamChat(
         break;
       case 'done':
         callbacks.onDone?.({
-          turn_id: Number(parsed.turn_id ?? 0),
+          turn_id: typeof parsed.turn_id === 'number' ? parsed.turn_id : undefined,
           text: String(parsed.text ?? ''),
           tools: Array.isArray(parsed.tools) ? (parsed.tools as any[]) : [],
           timings: parsed.timings as any,
@@ -188,13 +203,14 @@ export async function streamChat(
     const { value, done } = await reader.read();
     if (done) break;
     buffer += decoder.decode(value, { stream: true });
-    let idx: number;
-    while ((idx = buffer.indexOf('\n\n')) !== -1) {
-      const block = buffer.slice(0, idx);
-      buffer = buffer.slice(idx + 2);
+    let boundary: RegExpExecArray | null;
+    while ((boundary = /\r?\n\r?\n/.exec(buffer))) {
+      const block = buffer.slice(0, boundary.index);
+      buffer = buffer.slice(boundary.index + boundary[0].length);
       dispatchBlock(block);
     }
   }
+  buffer += decoder.decode();
   if (buffer.trim()) {
     dispatchBlock(buffer);
   }
@@ -254,4 +270,32 @@ export function deleteHistoryTurn(id: number): Promise<{ ok: boolean }> {
 
 export function clearAllHistory(): Promise<{ ok: boolean; deleted: number }> {
   return requestJson('/api/history', { method: 'DELETE' });
+}
+
+export function fetchVaultMeta(): Promise<VaultMeta> {
+  return requestJson('/api/vault/meta', { cache: 'no-store' });
+}
+
+export function putVaultMeta(meta: VaultMetaInput): Promise<VaultMeta> {
+  return requestJson('/api/vault/meta', { method: 'PUT', body: JSON.stringify(meta) });
+}
+
+export function fetchVaultItems(namespace: VaultNamespace): Promise<{ namespace: VaultNamespace; items: VaultItem[] }> {
+  return requestJson(`/api/vault/${namespace}`, { cache: 'no-store' });
+}
+
+export function putVaultItem(namespace: VaultNamespace, id: string, packet: CipherPacket): Promise<{ ok: boolean }> {
+  return requestJson(`/api/vault/${namespace}/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(packet),
+  });
+}
+
+export function deleteVaultItems(namespace: VaultNamespace, id?: string): Promise<{ ok: boolean }> {
+  const path = id === undefined ? '' : `/${encodeURIComponent(id)}`;
+  return requestJson(`/api/vault/${namespace}${path}`, { method: 'DELETE' });
+}
+
+export function unlockSealedSecrets(passphrase: string): Promise<{ ok: boolean; unlocked: boolean }> {
+  return requestJson('/api/secrets/unlock', { method: 'POST', body: JSON.stringify({ passphrase }) });
 }

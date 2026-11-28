@@ -54,13 +54,19 @@ class Config:
     claude_bin: str = ""
     fol_data_dir: Path = field(default_factory=lambda: _home("~/.local/share/fol-server"))
     fol_url: str = "http://127.0.0.1:47832"
+    fol_token: str = field(default="", repr=False)
+    fol_token_file: Path | None = None
     searxng_url: str = "http://127.0.0.1:8888"
     light_address: str = "23:01:02:7D:64:1E"
+    lights_mode: str = "local_ble"
+    e2ee_required: bool = False
     roombrain_facts: Path = field(default_factory=lambda: _home("~/room-brain/data/facts.md"))
     kokoro_dir: Path | None = None
     stt_model: str = "base.en"
 
     def __post_init__(self) -> None:
+        if self.lights_mode not in {"local_ble", "client"}:
+            raise ValueError("lights_mode must be local_ble or client")
         if self.kokoro_dir is None:
             self.kokoro_dir = self.data_dir / "models" / "kokoro"
 
@@ -70,7 +76,16 @@ class Config:
         values = {}
         for name, default in vars(defaults).items():
             raw = os.environ.get(f"GXBRAIN_{name.upper()}")
-            if raw is not None:
+            if raw is None:
+                continue
+            if isinstance(default, bool):
+                normalized = raw.strip().lower()
+                if normalized not in {"1", "true", "yes", "0", "false", "no", ""}:
+                    raise ValueError(f"GXBRAIN_{name.upper()} must be a boolean")
+                values[name] = normalized in {"1", "true", "yes"}
+            elif name == "fol_token_file":
+                values[name] = _home(raw) if raw else None
+            else:
                 values[name] = _home(raw) if isinstance(default, Path) else type(default)(raw)
         return cls(**values)
 
@@ -87,7 +102,7 @@ def parse_speed(value: object) -> float:
     return speed
 
 
-def _setting(name: str, value: object) -> object:
+def parse_setting(name: str, value: object) -> object:
     if name == "kokoro_voice":
         if not isinstance(value, str) or not value.strip():
             raise ValueError("kokoro_voice must be a nonempty string")
@@ -102,9 +117,11 @@ def _setting(name: str, value: object) -> object:
 
 
 class SettingsStore:
-    def __init__(self, data_dir: Path):
+    def __init__(self, data_dir: Path, *, load_persisted: bool = True):
         self.path = Path(data_dir) / "settings.json"
         self._values = DEFAULT_SETTINGS.copy()
+        if not load_persisted:
+            return
         try:
             saved = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -115,7 +132,7 @@ class SettingsStore:
         if isinstance(saved, dict):
             for name in DEFAULT_SETTINGS.keys() & saved.keys():
                 try:
-                    self._values[name] = _setting(name, saved[name])
+                    self._values[name] = parse_setting(name, saved[name])
                 except ValueError as exc:
                     log.warning("Ignoring invalid saved setting: %s", exc)
 
@@ -127,7 +144,7 @@ class SettingsStore:
         for name, value in changes.items():
             if name not in DEFAULT_SETTINGS:
                 raise ValueError(f"Unknown setting: {name}")
-            values[name] = _setting(name, value)
+            values[name] = parse_setting(name, value)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as file:
             tmp = Path(file.name)

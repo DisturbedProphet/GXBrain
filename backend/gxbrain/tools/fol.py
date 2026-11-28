@@ -1,12 +1,15 @@
 """FanshaweOnline snapshot queries and live topic content via its companion API."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import json
 import re
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from time import monotonic
 
 import aiohttp
 
@@ -59,6 +62,7 @@ _FIELDS = {
 }
 _MAX_TOPIC_BYTES = 64 * 1024 * 1024
 _MAX_TOPIC_TEXT = 60_000
+_REMOTE_TTL = 300
 _FRIENDLY_COURSES = {
     "comp1471": "Computers",
     "math1188": "Math",
@@ -269,15 +273,85 @@ def _module_view(module: dict) -> dict:
 
 
 class FolClient:
-    def __init__(self, data_dir: Path, server_url: str = "http://127.0.0.1:47832"):
+    def __init__(self, data_dir: Path, server_url: str = "http://127.0.0.1:47832", *,
+                 fol_token: str = "", token_file: Path | None = None,
+                 token_provider: Callable[[], str | None] | None = None,
+                 url_provider: Callable[[], str | None] | None = None):
         path = Path(data_dir)
         self._snapshot_file = path / "fol-snapshot.json"
-        self._token_file = path / "fol-companion-token.txt"
-        self._content_url = server_url.rstrip("/") + "/api/topics/content"
+        self._token_file = Path(token_file) if token_file is not None else path / "fol-companion-token.txt"
+        self._fol_token = fol_token
+        self._token_provider = token_provider
+        self._url_provider = url_provider
+        self._server_url = server_url
         self._snapshot_key: tuple[int, int, int] | None = None
         self._snapshot: dict | None = None
+        self._remote_lock = asyncio.Lock()
+        self._remote_snapshot: dict | None = None
+        self._remote_key: tuple[str, str] | None = None
+        self._remote_expires = 0.0
+
+    def _url(self) -> str:
+        provided = self._url_provider() if self._url_provider else None
+        return ((provided or "").strip() or self._server_url.strip()).rstrip("/")
+
+    def _token(self) -> str:
+        provided = self._token_provider() if self._token_provider else None
+        token = (provided or "").strip() or self._fol_token.strip()
+        if token:
+            return token
+        try:
+            return self._token_file.read_text(encoding="utf-8").strip()
+        except (OSError, ValueError):
+            return ""
+
+    def _remote_source(self) -> tuple[str, str] | None:
+        url = self._url()
+        if not url:
+            return None
+        from urllib.parse import urlsplit
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        is_loopback = host in {"127.0.0.1", "localhost", "::1"}
+        if parts.scheme == "https":
+            return url, self._token()
+        if parts.scheme == "http" and is_loopback and not self._snapshot_file.is_file() and (token := self._token()):
+            return url, token
+        return None
+
+    async def refresh_remote(self, force: bool = False) -> bool:
+        async with self._remote_lock:
+            source = self._remote_source()
+            if source is None or not source[1]:
+                return False
+            if source == self._remote_key and not force and monotonic() < self._remote_expires:
+                return True
+            url, token = source
+            try:
+                async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18)) as session:
+                    async with session.get(url + "/api/bootstrap", allow_redirects=False,
+                                           headers={"Authorization": f"Bearer {token}"}) as response:
+                        if response.status != 200:
+                            return False
+                        payload = await response.json(content_type=None)
+                snapshot = payload.get("snapshot") if isinstance(payload, dict) else None
+                if not isinstance(snapshot, dict):
+                    return False
+                normalized = _normalize(snapshot)
+            except (aiohttp.ClientError, TimeoutError, TypeError, ValueError):
+                return False
+            self._remote_snapshot = normalized
+            self._remote_key = source
+            self._remote_expires = monotonic() + _REMOTE_TTL
+            return True
+
+    async def ensure_fresh(self) -> None:
+        if self._remote_source() is not None:
+            await self.refresh_remote()
 
     def _load(self) -> dict | None:
+        if (source := self._remote_source()) is not None:
+            return self._remote_snapshot if self._remote_key == source else None
         try:
             stat = self._snapshot_file.stat()
             key = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
@@ -462,21 +536,22 @@ class FolClient:
         }
 
     async def fetch_topic_content(self, course_id: str, topic_id: str) -> dict:
+        await self.ensure_fresh()
         snapshot = self._require_snapshot()
         modules = snapshot["modulesByCourse"].get(str(course_id), [])
         topic = next((topic for module, _ in _visit_modules(modules) for topic in module["topics"]
                       if str(topic.get("id")) == str(topic_id)), None)
         if topic is None:
             raise ToolError("That topic isn't in the FOL snapshot for this course.")
-        try:
-            token = self._token_file.read_text(encoding="utf-8").strip()
-        except (OSError, UnicodeError) as exc:
-            raise ToolError("FOL's companion token is unavailable.") from exc
+        token = self._token()
         if not token:
             raise ToolError("FOL's companion token is unavailable.")
+        url = self._url()
+        if not url:
+            raise ToolError("FOL's companion URL is unavailable.")
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=18)) as session:
-                async with session.post(self._content_url, json=topic, allow_redirects=False,
+                async with session.post(url + "/api/topics/content", json=topic, allow_redirects=False,
                                         headers={"Authorization": f"Bearer {token}"}) as response:
                     if response.status != 200:
                         raise ToolError(f"FOL couldn't open that topic (HTTP {response.status}).")
@@ -647,6 +722,7 @@ class FolClient:
 
     async def fol_content(self, action: str, course: str | None = None, query: str | None = None,
                           topic_id: str | None = None) -> str:
+        await self.ensure_fresh()
         snapshot = self._require_snapshot()
         if action == "search":
             return self._search_content(snapshot, course, query or "")
@@ -693,18 +769,23 @@ def fol_tools(client: FolClient) -> list[Tool]:
     course = {"type": "string", "description": "Course code, name, or ID."}
 
     async def overview(args: dict) -> str:
+        await client.ensure_fresh()
         return client.fol_overview(args.get("days", 7))
 
     async def assignments(args: dict) -> str:
+        await client.ensure_fresh()
         return client.fol_assignments(args.get("course"), args.get("status", "all"), args.get("query"))
 
     async def grades(args: dict) -> str:
+        await client.ensure_fresh()
         return client.fol_grades(args.get("course"))
 
     async def announcements(args: dict) -> str:
+        await client.ensure_fresh()
         return client.fol_announcements(args.get("course"), args.get("limit", 8))
 
     async def quizzes(args: dict) -> str:
+        await client.ensure_fresh()
         return client.fol_quizzes(args.get("course"), args.get("status", "all"))
 
     async def content(args: dict) -> str:

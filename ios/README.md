@@ -1,0 +1,7 @@
+# GXBrain on iPhone
+
+1. **Open the project.** Install Xcode and XcodeGen, then run `cd ios/GXBrainApp && xcodegen generate` from the repo root and open `GXBrainApp.xcodeproj`. Without XcodeGen, create a SwiftUI iOS app in Xcode, replace its generated Swift files with the files in `Sources`, set `Info.plist` as its Info.plist file, and turn off automatic plist generation. Set deployment to iOS 16 or later and select iPhone as the device family.
+2. **Install on the iPhone 11.** In Xcode's **Signing & Capabilities**, choose your team and change the bundle identifier if signing requires it. Connect your iPhone, enable Developer Mode if prompted, select the phone as the run destination, and click **Run**. For SideStore, use a device-compatible IPA exported by Xcode or packaged from an iPhoneOS archive. A simulator build cannot be installed on the phone.
+3. **Set your server.** At first launch, enter the public GXBrain HTTPS URL from the Oracle deployment, then tap **Connect**. Long-press the app screen for one second to reopen native settings. Allow iOS microphone and Bluetooth access when prompted. Keep **Protect saved passphrase** enabled to require Face ID or the device passcode when unlocking a saved passphrase. Re-save the passphrase after changing this protection setting.
+
+The app loads GXBrain in a full-screen web view. Microphone access and the native bridge are scoped to the configured HTTPS origin. Use the on-device Lights view near your KeepSmile KS03 strip to send commands.

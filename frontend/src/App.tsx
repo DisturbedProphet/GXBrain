@@ -2,12 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { BottomDock } from './components/BottomDock';
 import { Header } from './components/Header';
+import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { Toast } from './components/Toast';
 import { runningToolLabel } from './components/ToolPill';
 import { fetchFolSummary, fetchStatus, streamChat, synthesizeTts, transcribeAudio } from './lib/api';
 import { MicRecorder, VoiceAudioController } from './lib/audio';
 import type { CoreState } from './components/ApertureCore';
-import type { LightState, SystemStatus, TabId } from './lib/types';
+import { DEFAULT_LIGHT_SCENES, DEFAULT_LIGHT_STATE, lightTransport, usesPhoneLights } from './lib/keepsmile';
+import { useVault, vault } from './lib/vault';
+import type { ChatRequest, ClientAction, LightState, SystemStatus, TabId, VaultHistoryTurn } from './lib/types';
 import { LightsView } from './views/LightsView';
 import { SchoolView } from './views/SchoolView';
 import { MemoryView } from './views/MemoryView';
@@ -92,6 +95,11 @@ export function App() {
   const [status, setStatus] = useState<SystemStatus>();
   const [offline, setOffline] = useState(false);
   const [lightState, setLightState] = useState<LightState>();
+  const lightStateRef = useRef<LightState | undefined>(undefined);
+  const [vaultDialog, setVaultDialog] = useState(false);
+  const manuallyLocked = useRef(false);
+  const { phase: vaultPhase } = useVault();
+  const mustUnlock = Boolean(status?.e2ee?.required || status?.e2ee?.vault_initialized);
   const [scrolled, setScrolled] = useState(false);
   const [due, setDue] = useState(0);
   const [nextGlance, setNextGlance] = useState<{ label: string; meta: string } | null>(null);
@@ -140,6 +148,22 @@ export function App() {
       if (request === statusRequest.current) setOffline(true);
     }
   }, []);
+
+  const publishLightState = useCallback((next: LightState) => {
+    lightStateRef.current = next;
+    setLightState(next);
+  }, []);
+
+  useEffect(() => {
+    void vault.initialize();
+  }, []);
+
+  useEffect(() => {
+    if (vaultPhase === 'unlocked') manuallyLocked.current = false;
+    if ((vaultPhase === 'locked' && !manuallyLocked.current) || (vaultPhase === 'uninitialized' && mustUnlock)) {
+      setVaultDialog(true);
+    }
+  }, [vaultPhase, mustUnlock]);
 
   const refreshDue = useCallback(async () => {
     const summary = await fetchFolSummary();
@@ -259,9 +283,40 @@ export function App() {
     setPhase('idle');
   }
 
+  function lockVault() {
+    manuallyLocked.current = true;
+    void endRecording(true);
+    transcribing.current++;
+    stop();
+    session.current = undefined;
+    setMessages([]);
+    setContext(null);
+    setComposer('');
+    if (lightStateRef.current?.active_scene) publishLightState({ ...lightStateRef.current, active_scene: null });
+    vault.lock();
+  }
+
+  async function handleClientAction(action: ClientAction) {
+    if (action.target === 'vault') {
+      if (action.op === 'add_fact') await vault.addFact(action.fact);
+      else await vault.forgetFactsMatching(action.query);
+      return;
+    }
+    await lightTransport.sendRawFramesHex(action.frames_hex);
+    publishLightState(action.state);
+    if (action.saved_scene) {
+      await vault.saveScene(action.saved_scene.name, action.saved_scene.scene);
+    }
+  }
+
   function send(value: string, mode: 'text' | 'voice' = 'text') {
     const text = value.trim();
     if (!text) return;
+    const { phase: currentVaultPhase } = vault.getSnapshot();
+    if (!vault.isUnlocked && (mustUnlock || !['uninitialized', 'unavailable'].includes(currentVaultPhase))) {
+      setVaultDialog(true);
+      return;
+    }
     if (recording.current) void endRecording(true);
     stop();
     transcribing.current++;
@@ -285,13 +340,44 @@ export function App() {
     setPhase('thinking');
     haptic();
 
+    let historySync = Promise.resolve();
+    let partial = '';
     let completed = false;
+    let actionWork = Promise.resolve();
+    const actionIds = new Set<string>();
+    const secure = vault.isUnlocked;
+    const phoneLights = usesPhoneLights(status?.lights.mode);
+    let chatSession = session.current ?? (secure ? crypto.randomUUID() : undefined);
     let failure = '';
     let audioFailure = false;
     void ready.then(() => {
       if (!current()) return;
-      return streamChat({ message: text, session_id: session.current, voice_mode: mode === 'voice' }, {
-        onSession: (next) => { if (current()) session.current = next; },
+      const request: ChatRequest = { message: text, session_id: chatSession, voice_mode: mode === 'voice' };
+      if (secure) {
+        const { kokoro_voice, kokoro_speed, auto_speak, persona } = vault.getSettings();
+        Object.assign(request, {
+          e2ee_mode: true,
+          speak: auto_speak,
+          ephemeral_facts: vault.getFacts(),
+          recent_turns: vault.getHistory().slice(0, 8).reverse().map(({ user_text, assistant_text }) => ({ user_text, assistant_text })),
+          client_preferences: { kokoro_voice, kokoro_speed, persona },
+        });
+      }
+      if (secure || phoneLights) {
+        request.light_state = lightStateRef.current ?? status?.lights.state ?? DEFAULT_LIGHT_STATE;
+        request.light_scenes = { ...DEFAULT_LIGHT_SCENES, ...(secure ? vault.getScenes() : {}) };
+      }
+      return streamChat(request, {
+        onSession: (next) => { if (current()) chatSession = session.current = next; },
+        onClientAction: (action) => {
+          if (!current() || actionIds.has(action.id)) return;
+          actionIds.add(action.id);
+          actionWork = actionWork.then(async () => {
+            if (current()) await handleClientAction(action);
+          }).catch((error: unknown) => {
+            if (current()) showToast(error instanceof Error ? error.message : 'Couldn’t apply the phone action.', 'error');
+          });
+        },
         onToolStart: (tool) => {
           if (!current()) return;
           setPhase('tool', runningToolLabel(tool.name));
@@ -311,10 +397,12 @@ export function App() {
               ...tool, status: result.ok ? 'done' : 'error', summary: result.summary, duration: finished - tool.started,
             } : tool),
           }));
-          if (result.ok && result.name.startsWith('lights_')) window.dispatchEvent(new Event('gxbrain:lights-refresh'));
+          if (!phoneLights && result.ok && (result.name === 'lights' || result.name.startsWith('lights_'))) window.dispatchEvent(new Event('gxbrain:lights-refresh'));
         },
         onDelta: (delta) => {
-          if (current()) patchMessage(assistant, (message) => ({ ...message, text: message.text + delta }));
+          if (!current()) return;
+          partial += delta;
+          patchMessage(assistant, (message) => ({ ...message, text: message.text + delta }));
         },
         onAudioChunk: (chunk) => {
           if (!current() || !chunk.audio_b64) return;
@@ -333,13 +421,25 @@ export function App() {
         onDone: (result) => {
           if (!current()) return;
           completed = true;
-          patchMessage(assistant, (message) => ({ ...message, text: result.text || message.text, streaming: false, turnId: result.turn_id }));
+          const answer = result.text || partial;
+          if (secure) {
+            const turn: VaultHistoryTurn = {
+              id, session_id: chatSession ?? id, at, user_text: text, assistant_text: answer, mode, tools: result.tools,
+            };
+            historySync = vault.addHistoryTurn(turn).catch(() => {
+              if (current()) showToast('Couldn’t sync this turn to the vault.', 'error');
+            });
+          }
+          patchMessage(assistant, (message) => ({ ...message, text: answer, streaming: false, turnId: result.turn_id }));
         },
         onError: (message) => { if (current()) failure = message; },
       }, ongoing.controller.signal);
-    }).then(() => {
+    }).then(async () => {
+      await actionWork;
       if (!current()) return;
       if (failure || !completed) throw new Error(failure || 'The connection ended before GXBrain finished.');
+      await historySync;
+      if (!current()) return;
       operation.current = null;
       setPhase('idle');
     }).catch((error: unknown) => {
@@ -456,7 +556,9 @@ export function App() {
     const request = playbackRequest.current;
     unlock();
     try {
-      const wav = await synthesizeTts(message.text);
+      const wav = await synthesizeTts(message.text,
+        vault.isUnlocked ? vault.getSettings().kokoro_voice : undefined,
+        vault.isUnlocked ? vault.getSettings().kokoro_speed : undefined);
       if (request !== playbackRequest.current) return;
       playback.current = message.id;
       await audio.playArrayBuffer(wav);
@@ -516,6 +618,8 @@ export function App() {
     }
   }
 
+  const phoneLights = usesPhoneLights(status?.lights.mode);
+  const preferences = vaultPhase === 'unlocked' ? vault.getSettings() : undefined;
   const activity = phase === 'listening' ? 'listening' : speaking ? 'speaking' : undefined;
   const displayedPhase = speaking ? 'speaking' : phase;
   const phaseLabel = speaking ? phases.speaking : phaseDetail || (holding && phase === 'listening'
@@ -544,11 +648,12 @@ export function App() {
           if (previous) send(previous.text, previous.mode);
         }}
         onPlayback={(message) => void playMessage(message)} playbackId={playbackId}
-        playedIds={playedIds} nextGlance={nextGlance} voiceLabel={status?.kokoro.voice}
+        playedIds={playedIds} nextGlance={nextGlance} voiceLabel={preferences?.kokoro_voice ?? status?.kokoro.voice}
         onOpenSchool={() => focusTab('school')} onLights={() => focusTab('lights')} onHistory={() => goToMemory('History')} onScroll={setScrolled} />
       <section id="lights" ref={lights} className="view sibling-view" role="tabpanel" aria-labelledby="tab-lights" hidden={tab !== 'lights'}
         tabIndex={0} onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}>
-        {visited.has('lights') && <LightsView onToast={showToast} onLightStateChange={setLightState} />}
+        {visited.has('lights') && <LightsView onToast={showToast} onLightStateChange={publishLightState} phoneLights={phoneLights}
+          lightState={lightState ?? status?.lights.state} onOpenVault={() => setVaultDialog(true)} />}
       </section>
       <section id="school" ref={school} className="view sibling-view" role="tabpanel" aria-labelledby="tab-school" hidden={tab !== 'school'}
         tabIndex={0} onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}>
@@ -556,8 +661,11 @@ export function App() {
       </section>
       <section id="memory" ref={memory} className="view sibling-view" role="tabpanel" aria-labelledby="tab-memory" hidden={tab !== 'memory'}
         tabIndex={0} onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}>
-        {visited.has('memory') && <MemoryView key={memoryRevision} onToast={showToast} onVoiceChanged={handleVoiceChanged} />}
+        {visited.has('memory') && <MemoryView key={memoryRevision} onToast={showToast} onVoiceChanged={handleVoiceChanged}
+          mustUnlock={mustUnlock} onOpenVault={() => setVaultDialog(true)} onLockVault={lockVault}
+          onSecretsUnlocked={() => void refreshStatus()} />}
       </section>
+      {vaultDialog && <VaultUnlockModal onClose={() => setVaultDialog(false)} onToast={showToast} />}
       <BottomDock active={tab} due={due} onSelect={focusTab} />
       {toast && <Toast {...toast} onDismiss={() => setToast(undefined)} />}
     </div>

@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent, PointerEvent } from 'react';
-import { BookOpen, CheckCircle2, Film, Lightbulb, Moon, Palette, Plus, Power, RefreshCw, Snowflake, Sparkles, Sun } from 'lucide-react';
+import { Bluetooth, BookOpen, CheckCircle2, Film, Lightbulb, Moon, Palette, Plus, Power, RefreshCw, Snowflake, Sparkles, Sun } from 'lucide-react';
 import { fetchLights, sendLightAction } from '../lib/api';
+import { DEFAULT_LIGHT_SCENES, DEFAULT_LIGHT_STATE, lightTransport } from '../lib/keepsmile';
+import { useVault, vault } from '../lib/vault';
 import type { LightsSnapshot, LightState } from '../lib/types';
 import '../styles/views.css';
 
 export interface LightsViewProps {
   onToast: (msg: string, tone?: 'info' | 'error') => void;
   onLightStateChange?: (state: LightState) => void;
+  phoneLights: boolean;
+  lightState?: LightState;
+  onOpenVault: () => void;
 }
 
 const palette = [
@@ -40,7 +45,12 @@ function wheelPosition([red, green, blue]: LightState['rgb']) {
 type Action = Parameters<typeof sendLightAction>[0];
 type SliderAction = { action: 'brightness'; brightness: number } | { action: 'colour'; colour: string };
 
-export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
+export function LightsView({ onToast, onLightStateChange, phoneLights, lightState, onOpenVault }: LightsViewProps) {
+  const { phase: vaultPhase } = useVault();
+  const [transport, setTransport] = useState(() => lightTransport.getTransportInfo());
+  const [pairing, setPairing] = useState(false);
+  const [showAllDevices, setShowAllDevices] = useState(false);
+  const clientScenes = { ...DEFAULT_LIGHT_SCENES, ...(vaultPhase === 'unlocked' ? vault.getScenes() : {}) };
   const [snapshot, setSnapshot] = useState<LightsSnapshot>();
   const [state, setState] = useState<LightState>();
   const [connection, setConnection] = useState<'loading' | 'ready' | 'connected' | 'error'>('loading');
@@ -59,7 +69,7 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
   const revision = useRef(0);
   const mounted = useRef(false);
   const loadRequest = useRef(0);
-  const pending = useRef<{ action: SliderAction; revision: number } | undefined>(undefined);
+  const pending = useRef<{ action: SliderAction; revision: number; patch: Partial<LightState> } | undefined>(undefined);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const drag = useRef<{ x: number; level: number; moved: boolean } | undefined>(undefined);
   const acceptedStrobe = useRef(false);
@@ -76,6 +86,15 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
     const request = ++loadRequest.current;
     const at = revision.current;
     setConnection('loading');
+    if (phoneLights) {
+      const next = lightState ?? DEFAULT_LIGHT_STATE;
+      setSnapshot({ state: next, scenes: DEFAULT_LIGHT_SCENES, modes: effects, colours: palette });
+      confirmed.current = next;
+      current.current = next;
+      setState(next);
+      setConnection('ready');
+      return;
+    }
     try {
       const result = await fetchLights();
       if (!mounted.current || request !== loadRequest.current) return;
@@ -90,22 +109,45 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
     }
   }
 
-  function enqueue(action: Action, at: number) {
+  function enqueue(action: Action, at: number, patch?: Partial<LightState>) {
     queued.current++;
     const work = queue.current.then(async () => {
       try {
-        const result = await sendLightAction(action);
-        if (!result.ok) throw new Error(result.message);
-        confirmed.current = result.state;
-        if (at === revision.current) publish(result.state);
+        let next: LightState;
+        if (phoneLights) {
+          const previous = confirmed.current ?? DEFAULT_LIGHT_STATE;
+          next = { ...previous, ...patch };
+          if (action.action === 'save_scene') {
+            await vault.saveScene(action.scene!, previous);
+            return previous;
+          }
+          await lightTransport.sendState(previous, next);
+          if (mounted.current) {
+            callbacks.current.onLightStateChange?.(next);
+            setTransport(lightTransport.getTransportInfo());
+          }
+        } else {
+          const result = await sendLightAction(action);
+          if (!result.ok) throw new Error(result.message);
+          next = result.state;
+        }
+        confirmed.current = next;
+        if (at === revision.current) {
+          current.current = next;
+          if (mounted.current) setState(next);
+          if (!phoneLights && mounted.current) callbacks.current.onLightStateChange?.(next);
+        }
         if (mounted.current && action.action !== 'save_scene') setConnection('connected');
-        return result.state;
+        return next;
       } catch (error) {
         if (action.action !== 'save_scene') {
-          if (at === revision.current && confirmed.current) publish(confirmed.current);
+          if (at === revision.current && confirmed.current) {
+            current.current = confirmed.current;
+            if (mounted.current) setState(confirmed.current);
+          }
           if (mounted.current) {
             setConnection('error');
-            callbacks.current.onToast("Couldn't reach the light strip", 'error');
+            callbacks.current.onToast(phoneLights && error instanceof Error ? error.message : "Couldn't reach the light strip", 'error');
           }
         }
         throw error;
@@ -126,33 +168,80 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
       return;
     }
     pending.current = undefined;
-    if (update) void enqueue(update.action, update.revision).catch(() => {});
+    if (update) void enqueue(update.action, update.revision, update.patch).catch(() => {});
   }
 
   useEffect(() => {
     mounted.current = true;
     void load();
+    const refresh = () => { void load(); };
+    if (!phoneLights) window.addEventListener('gxbrain:lights-refresh', refresh);
     return () => {
       mounted.current = false;
       loadRequest.current++;
       flushSlider();
+      window.removeEventListener('gxbrain:lights-refresh', refresh);
     };
-  }, []);
+  }, [phoneLights]);
+
+  useEffect(() => {
+    if (!phoneLights || !lightState) return;
+    confirmed.current = lightState;
+    if (!queued.current && !pending.current) {
+      current.current = lightState;
+      setState(lightState);
+    }
+  }, [phoneLights, lightState]);
+
+  useEffect(() => {
+    if (vaultPhase !== 'locked') return;
+    setSceneName('');
+    setShowSave(false);
+  }, [vaultPhase]);
+
+  async function pairStrip() {
+    if (pairing) return;
+    setPairing(true);
+    try {
+      setTransport(await lightTransport.pairDevice(showAllDevices));
+      setShowAllDevices(false);
+      setConnection('ready');
+      onToast('Strip paired');
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'NotFoundError' && !showAllDevices) {
+        setShowAllDevices(true);
+        onToast('Try Browse Devices if your strip was missing.');
+      } else if (!(error instanceof DOMException && error.name === 'NotFoundError')) {
+        onToast(error instanceof Error ? error.message : 'Couldn’t pair the strip.', 'error');
+      }
+    } finally {
+      setPairing(false);
+    }
+  }
 
   function apply(action: Action, patch: Partial<LightState>) {
     if (!current.current) return;
     tick();
     flushSlider();
     const at = ++revision.current;
-    publish({ ...current.current, ...patch });
-    void enqueue(action, at).catch(() => {});
+    const next = { ...current.current, ...patch };
+    if (phoneLights) {
+      current.current = next;
+      setState(next);
+    } else publish(next);
+    void enqueue(action, at, patch).catch(() => {});
   }
 
   function adjust(action: SliderAction, patch: Partial<LightState>, defer: boolean) {
     if (!current.current) return;
     if (pending.current && pending.current.action.action !== action.action) flushSlider();
-    pending.current = { action, revision: ++revision.current };
-    publish({ ...current.current, ...patch, on: true, mode: 'solid', active_scene: null });
+    const change = { ...patch, on: true, mode: 'solid', active_scene: null };
+    pending.current = { action, revision: ++revision.current, patch: change };
+    const next = { ...current.current, ...change };
+    if (phoneLights) {
+      current.current = next;
+      setState(next);
+    } else publish(next);
     if (!defer) flushSlider();
     else timer.current ??= setTimeout(() => flushSlider(true), 80);
   }
@@ -197,12 +286,16 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
     event.preventDefault();
     const name = sceneName.trim().toLowerCase();
     if (!name || !current.current || saving) return;
+    if (phoneLights && !vault.isUnlocked) {
+      onOpenVault();
+      return;
+    }
     flushSlider();
     setSaving(true);
     try {
       const saved = await enqueue({ action: 'save_scene', scene: name }, revision.current);
       if (!mounted.current) return;
-      setSnapshot(existing => existing && ({ ...existing, scenes: { ...existing.scenes, [name]: saved } }));
+      if (!phoneLights) setSnapshot(existing => existing && ({ ...existing, scenes: { ...existing.scenes, [name]: saved } }));
       setSceneName('');
       setShowSave(false);
       onToast('Scene saved');
@@ -255,7 +348,10 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
           </div>
           <p>{state.on ? `${label(colourName)} · ${state.brightness}% · ${label(state.mode)}` : 'Standby · tap power to wake'}</p>
           {state.on && <p className="gxv-caption gxv-mono">{state.hex.toUpperCase()}</p>}
-          {connection === 'error'
+          {phoneLights ? <p className="gxv-caption gxv-inline gxv-bluetooth" role="status">
+            <Bluetooth size={15} aria-hidden="true" /> {transport.label}
+            {transport.mode === 'web-ble' && transport.paired && ' · Paired'}
+          </p> : connection === 'error'
             ? <button className="gxv-light-retry" onClick={load}><span className="gxv-dot" data-tone="error" /> Not found · Retry</button>
             : <p className="gxv-caption gxv-inline" role="status"><span className="gxv-dot" data-tone={connection === 'connected' ? 'ok' : 'neutral'} />
               {connection === 'loading' ? 'Checking Bluetooth…' : connection === 'connected' ? 'Bluetooth connected' : 'Bluetooth ready'}
@@ -266,6 +362,12 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
           <Power size={26} />
         </button>
       </section>
+
+      {phoneLights && transport.mode === 'web-ble' && <div className="gxv-inline gxv-pair-strip">
+        <button className="gxv-button" onClick={() => void pairStrip()} disabled={pairing}><Bluetooth size={18} />
+          {pairing ? 'Opening Bluetooth…' : showAllDevices ? 'Browse Devices' : transport.paired ? 'Change Strip' : 'Connect Strip'}
+        </button>
+      </div>}
 
       <label className="gxv-fat-slider" data-off={!state.on} style={{ '--level': `${state.brightness}%` } as CSSProperties}>
         <span className="gxv-fat-fill" />
@@ -347,7 +449,7 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
       <section>
         <h2>Scenes</h2>
         <div className="gxv-scenes">
-          {Object.entries(snapshot.scenes).map(([name, scene]) => {
+          {Object.entries(phoneLights ? clientScenes : snapshot.scenes).map(([name, scene]) => {
             const SceneIcon = sceneIcons[name.toLowerCase()] ?? Palette;
             return (
               <button key={name} className="gxv-scene" style={{ '--scene-rgb': scene.rgb.join(' ') } as CSSProperties}
@@ -364,7 +466,10 @@ export function LightsView({ onToast, onLightStateChange }: LightsViewProps) {
               </button>
             );
           })}
-          <button className="gxv-scene gxv-save-scene" aria-expanded={showSave} onClick={() => setShowSave(value => !value)}>
+          <button className="gxv-scene gxv-save-scene" aria-expanded={showSave} onClick={() => {
+            if (phoneLights && !vault.isUnlocked) onOpenVault();
+            else setShowSave(value => !value);
+          }}>
             <Plus size={20} /> Save current
           </button>
         </div>
