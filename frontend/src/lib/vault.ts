@@ -96,8 +96,15 @@ export class E2EEVault {
     const generation = this.generation;
     this.initializing = (async () => {
       try {
-        const meta = await fetchVaultMeta();
+        let meta = await fetchVaultMeta();
         this.assertCurrent(generation);
+        if (STATIC_MODE && !meta.initialized) {
+          const seeded = await this.tryBootstrapSeed(generation);
+          if (seeded) {
+            meta = await fetchVaultMeta();
+            this.assertCurrent(generation);
+          }
+        }
         this.meta = meta;
         if (!meta.initialized) {
           this.publish('uninitialized');
@@ -298,9 +305,42 @@ export class E2EEVault {
     });
   }
 
+  private async fetchBundledSeed(): Promise<unknown> {
+    const response = await fetch('./vault-seed.json', { cache: 'no-store' });
+    if (!response.ok) return undefined;
+    return response.json();
+  }
+
+  private async tryBootstrapSeed(generation: number): Promise<boolean> {
+    try {
+      const payload = await this.fetchBundledSeed();
+      if (!payload) return false;
+      this.assertCurrent(generation);
+      await importLocalVaultBackup(payload);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async loadBundledSeed(): Promise<void> {
+    if (!STATIC_MODE) throw new Error('Shared vault seeds are available in static mode.');
+    const payload = await this.fetchBundledSeed();
+    if (!payload) throw new Error('No bundled vault-seed.json was found on this site.');
+    await this.importBackup(payload);
+  }
+
   async exportBackup(): Promise<VaultBackupPayload> {
     if (!STATIC_MODE) throw new Error('Vault backups are available in static mode.');
     return this.enqueue(exportLocalVaultBackup);
+  }
+
+  async exportCredentialsSeed(): Promise<VaultBackupPayload> {
+    if (!STATIC_MODE) throw new Error('Vault seeds are available in static mode.');
+    const backup = await this.enqueue(exportLocalVaultBackup);
+    const items = backup.items.filter(item => item.namespace === 'credentials' && item.id === 'main');
+    if (!items.length) throw new Error('Save your API keys before exporting a keys seed.');
+    return { ...backup, items };
   }
 
   async importBackup(payload: unknown): Promise<void> {

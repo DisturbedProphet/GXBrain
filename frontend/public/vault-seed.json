@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "exported_at": "2026-11-28T07:44:35.041Z",
+  "meta": {
+    "initialized": true,
+    "version": 1,
+    "salt": "f2dc5DiOC1kMms2WF1nx4Q",
+    "iterations": 600000,
+    "canary_iv": "l8gkA2N8ALifLuBI",
+    "canary_ct": "UdlklfrTV89WSAdoCBl7dxIVt__nX8qP9l1z-PfSKx6drSo",
+    "updated_at": "2026-11-28T07:44:35.041Z"
+  },
+  "items": [
+    {
+      "namespace": "credentials",
+      "id": "main",
+      "iv": "bea1o4xTPYE4Geuy",
+      "ciphertext": "JAE1ugOUAwopx_rSemwu59s11mqTSn-v3b_Bi0-6imc_EZh6NYHXqTZbJurSS1_zHdJxLdruvdS5tznXB_rFtUbvENtbmENyDh3a7BpUdAli7TSQLZzfulUnfrvtPgHMY-n-TFUkbpY666pFzX9JXrZWPeHrl3H2fGVzft3-BVnVmEa5q4IJIFVrz7PwqyP0Si42jcoHEkOVe1gOsWt_nTUL9wiGlXyJmeRZwE9PsYPhX8zkABR7pdXUIp86z3ZusWuChfP3BOl7Q-WPztUUZ3nXlv8u_MOyAbseYJDuiTMUWRyu2qeQM5vTsCOrp-uQNZDQVRM-F_OThmHspthOR_UaLVEu9NSFALHlQ40Ah8D-B4uhVaZMlGj8EsO18NaQAR6_1jz10cjYvyvy__4",
+      "updated_at": "2026-11-28T07:44:35.041Z"
+    }
+  ]
+}

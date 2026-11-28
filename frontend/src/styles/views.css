@@ -91,7 +91,7 @@
   pointer-events: none;
 }
 
-.gxv :is(button, a.gxv-button, summary) {
+.gxv :where(button, a.gxv-button, summary) {
   min-width: var(--gxv-tap);
   min-height: var(--gxv-tap);
   max-inline-size: 100%;
@@ -153,7 +153,7 @@
   color: var(--gxv-muted);
 }
 
-.gxv .gxv-primary {
+.gxv .gxv-primary, .gxv .gxv-button.gxv-primary {
   min-height: 52px;
   border: 0;
   border-radius: var(--r-md, 16px);
@@ -162,11 +162,12 @@
   background: var(--gxv-grad);
   box-shadow: var(--gxv-specular-strong), var(--glow-sm, 0 0 14px rgb(125 211 252 / 0.35));
 }
-.gxv .gxv-primary:active {
+.gxv .gxv-primary:active, .gxv .gxv-button.gxv-primary:active {
   background: var(--gxv-grad);
+  color: var(--gxv-on-ice);
   box-shadow: var(--gxv-specular-strong), var(--gxv-glow);
 }
-.gxv .gxv-primary:disabled {
+.gxv .gxv-primary:disabled, .gxv .gxv-button.gxv-primary:disabled {
   color: var(--gxv-muted);
   background: var(--gxv-pressed);
   box-shadow: none;

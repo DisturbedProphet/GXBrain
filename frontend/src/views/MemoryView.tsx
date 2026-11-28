@@ -788,10 +788,10 @@ function VaultBackup({ onToast, onImported }: Pick<MemoryViewProps, 'onToast'> &
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState(false);
 
-  async function exportBackup() {
+  async function exportBackup(credentialsOnly = false) {
     setBusy(true);
     try {
-      const backup = await vault.exportBackup();
+      const backup = await (credentialsOnly ? vault.exportCredentialsSeed() : vault.exportBackup());
       const json = JSON.stringify(backup);
       if (window.gxbrainNative?.shareVaultBackup) {
         await window.gxbrainNative.shareVaultBackup(json);
@@ -800,13 +800,26 @@ function VaultBackup({ onToast, onImported }: Pick<MemoryViewProps, 'onToast'> &
       const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
       const link = document.createElement('a');
       link.href = url;
-      link.download = `gxbrain-vault-${backup.exported_at.slice(0, 10)}.json`;
+      link.download = credentialsOnly ? 'vault-seed.json' : `gxbrain-vault-${backup.exported_at.slice(0, 10)}.json`;
       document.body.append(link);
       link.click();
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
     } catch (error) {
       onToast(error instanceof Error ? error.message : 'Couldn’t export the vault.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadSeed() {
+    setBusy(true);
+    try {
+      await vault.loadBundledSeed();
+      onImported();
+      onToast('Shared keys seed loaded. Unlock with your global passphrase.');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : 'Couldn’t load the shared keys seed.', 'error');
     } finally {
       setBusy(false);
     }
@@ -830,9 +843,13 @@ function VaultBackup({ onToast, onImported }: Pick<MemoryViewProps, 'onToast'> &
     <div><h2>Encrypted Vault Backup</h2><p className="gxv-caption">Keep your passphrase to unlock the backup on another device.</p></div>
     <div className="gxv-wrap">
       <button type="button" className="gxv-button" disabled={busy || !['locked', 'unlocked'].includes(phase)}
-        onClick={() => void exportBackup()}><Download size={16} /> Export .json</button>
+        onClick={() => void exportBackup(false)}><Download size={16} /> Export .json</button>
+      <button type="button" className="gxv-button" disabled={busy || phase !== 'unlocked'}
+        onClick={() => void exportBackup(true)}><Download size={16} /> Export keys seed</button>
       <button type="button" className="gxv-button" disabled={busy || phase === 'checking'}
         onClick={() => fileInput.current?.click()}><Upload size={16} /> Import .json</button>
+      <button type="button" className="gxv-button" disabled={busy || phase === 'checking'}
+        onClick={() => void loadSeed()}><RefreshCw size={16} /> Load site seed</button>
       <input hidden ref={fileInput} type="file" accept="application/json,.json" aria-label="Choose encrypted vault backup"
         onChange={event => {
           setFile(event.target.files?.[0]);
