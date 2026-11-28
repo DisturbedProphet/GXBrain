@@ -1,9 +1,10 @@
-"""Claude Haiku streaming over the RoomBrain Mac bridge or local Claude Code."""
+"""Claude Haiku 5.5 streaming directly through Claude Code on the GX10."""
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import os
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -15,7 +16,7 @@ import aiohttp
 
 log = logging.getLogger(__name__)
 
-MODEL = "claude-haiku-5-5"     # the Mac app asks for this one
+MODEL = "claude-haiku-5-5"
 LABEL = "Claude Haiku 5.5"
 REPLY_TIMEOUT_S = 60.0
 STATUS_TIMEOUT_S = 15.0
@@ -79,14 +80,14 @@ def transcript(req: dict) -> str:
             lines.append(f"Owner: {text}")
         elif role == "assistant":
             if text:
-                lines.append(f"Jarvis: {text}")
+                lines.append(f"GXBrain: {text}")
             for call in m.get("tool_calls") or []:
                 fn = call.get("function") or {}
-                lines.append(f"Jarvis used a tool: {OPEN}{json.dumps({'name': fn.get('name'), 'arguments': _args(fn.get('arguments'))})}{CLOSE}")
+                lines.append(f"GXBrain used a tool: {OPEN}{json.dumps({'name': fn.get('name'), 'arguments': _args(fn.get('arguments'))})}{CLOSE}")
         elif role == "tool":
             lines.append(f"Tool result: {text}")
-    return ("This is the conversation so far. Write Jarvis's next reply only, without a "
-            "\"Jarvis:\" label.\n\n" + "\n\n".join(lines))
+    return ("This is the conversation so far. Write GXBrain's next reply only, without a "
+            "\"GXBrain:\" label.\n\n" + "\n\n".join(lines))
 
 
 def _args(raw) -> object:
@@ -159,10 +160,34 @@ class BridgeUnavailable(ClaudeError):
 
 
 class ClaudeHaikuClient:
-    def __init__(self, mac_url: str = "http://127.0.0.1:8798",
-                 token_file: Path = Path("~/room-brain/data/mac_claude.token")):
-        self._url = mac_url.rstrip("/")
+    def __init__(self, mac_url: str = "",
+                 token_file: Path = Path("~/.local/share/gxbrain/claude-oauth.token"),
+                 *, claude_bin: str = ""):
+        self._url = (mac_url or "").strip().rstrip("/")
         self._token_file = Path(token_file).expanduser()
+        self._claude_bin = (claude_bin or "").strip()
+
+    def _find_binary(self) -> str | None:
+        if self._claude_bin:
+            return self._claude_bin if Path(self._claude_bin).is_file() else shutil.which(self._claude_bin)
+        found = shutil.which("claude")
+        if found:
+            return found
+        for candidate in (Path("~/.local/bin/claude").expanduser(), Path("~/.claude/local/claude").expanduser()):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return str(candidate)
+        return None
+
+    def _cli_env(self) -> dict[str, str]:
+        env = os.environ.copy()
+        if not env.get("CLAUDE_CODE_OAUTH_TOKEN") and not self._url:
+            try:
+                token = self._token_file.read_text(encoding="utf-8").strip()
+            except (OSError, ValueError):
+                token = ""
+            if token:
+                env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+        return env
 
     def _headers(self) -> dict:
         try:
@@ -174,44 +199,48 @@ class ClaudeHaikuClient:
     @staticmethod
     def _refusal(status: int, text: str) -> str:
         if status == 401:
-            return ("The Mac app turned the request down: its key on the GX10 is missing or "
-                    "old. Choose Reconnect in the app's menu.")
+            return "The Claude bridge rejected the request key."
         if status == 404:
-            return "The Mac app is too old for Claude Haiku: rebuild and reinstall it."
-        return text.strip() or f"The Mac app answered {status}."
+            return "The Claude bridge endpoint was not found."
+        return text.strip() or f"The Claude bridge answered {status}."
 
     async def status(self) -> dict:
-        absent = {"reachable": False, "installed": False, "signed_in": False,
-                  "model": MODEL, "source": "mac_bridge"}
-        try:
-            timeout = aiohttp.ClientTimeout(total=STATUS_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
-            async with aiohttp.ClientSession(timeout=timeout) as http:
-                async with http.get(self._url + "/claude/status", headers=self._headers(),
-                                    allow_redirects=False) as response:
-                    reachable = {**absent, "reachable": True}
-                    if response.status == 503:
-                        return reachable
-                    if response.status != 200:
-                        return {**reachable, "problem": self._refusal(response.status, await response.text())}
-                    try:
-                        data = await response.json(content_type=None)
-                        if isinstance(data, dict):
-                            return {**reachable, "installed": bool(data.get("installed")),
-                                    "signed_in": bool(data.get("signed_in"))}
-                    except ValueError:
-                        pass
-                    return {**reachable, "problem": "The Mac bridge returned invalid status data."}
-        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
-            log.info("The Mac's Claude Code did not answer: %s", exc)
+        if self._url:
+            absent = {"reachable": False, "installed": False, "signed_in": False,
+                      "model": MODEL, "source": "bridge"}
+            try:
+                timeout = aiohttp.ClientTimeout(total=STATUS_TIMEOUT_S, connect=CONNECT_TIMEOUT_S)
+                async with aiohttp.ClientSession(timeout=timeout) as http:
+                    async with http.get(self._url + "/claude/status", headers=self._headers(),
+                                        allow_redirects=False) as response:
+                        reachable = {**absent, "reachable": True}
+                        if response.status == 503:
+                            return reachable
+                        if response.status != 200:
+                            return {**reachable, "problem": self._refusal(response.status, await response.text())}
+                        try:
+                            data = await response.json(content_type=None)
+                            if isinstance(data, dict):
+                                return {**reachable, "installed": bool(data.get("installed")),
+                                        "signed_in": bool(data.get("signed_in"))}
+                        except ValueError:
+                            pass
+                        return {**reachable, "problem": "The Claude bridge returned invalid status data."}
+            except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+                log.info("Configured Claude bridge did not answer: %s", exc)
 
-        binary = shutil.which("claude")
+        binary = self._find_binary()
         if not binary:
-            return absent
-        local = {**absent, "reachable": True, "installed": True, "source": "local_cli"}
+            return {"reachable": False, "installed": False, "signed_in": False,
+                    "model": MODEL, "source": "gx10_cli",
+                    "problem": "Claude Code is not installed on the GX10."}
+        local = {"reachable": True, "installed": True, "signed_in": False,
+                 "model": MODEL, "source": "gx10_cli"}
+        env = self._cli_env()
         try:
             with TemporaryDirectory(prefix="gxbrain-claude-") as workdir:
                 process = await asyncio.create_subprocess_exec(
-                    binary, "auth", "status", cwd=workdir,
+                    binary, "auth", "status", cwd=workdir, env=env,
                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
                 )
                 try:
@@ -219,10 +248,19 @@ class ClaudeHaikuClient:
                 finally:
                     await _stop_process(process)
             data = json.loads(output)
-            return {**local, "signed_in": isinstance(data, dict) and bool(data.get("loggedIn"))}
+            signed_in = isinstance(data, dict) and bool(data.get("loggedIn"))
+            if not signed_in and env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+                signed_in = True
+            result = {**local, "signed_in": signed_in}
+            if not signed_in:
+                result["reachable"] = False
+                result["problem"] = "Sign in to Claude Code on the GX10 (run: claude auth login)."
+            return result
         except (OSError, ValueError, TimeoutError) as exc:
-            log.info("Could not check local Claude Code sign-in: %s", exc)
-            return local
+            log.info("Could not check GX10 Claude Code sign-in: %s", exc)
+            if env.get("CLAUDE_CODE_OAUTH_TOKEN"):
+                return {**local, "signed_in": True}
+            return {**local, "reachable": False, "problem": "Could not verify Claude Code sign-in on GX10."}
 
     async def _bridge_lines(self, payload: dict) -> AsyncIterator[bytes]:
         responded = False
@@ -241,8 +279,8 @@ class ClaudeHaikuClient:
                         yield line
         except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError) as exc:
             if not responded:
-                raise BridgeUnavailable(f"The Mac isn't reachable (asleep, or the app isn't running): {exc}") from None
-            raise ClaudeError("The connection to the Mac bridge ended during the reply.") from exc
+                raise BridgeUnavailable(f"Configured Claude bridge isn't reachable: {exc}") from None
+            raise ClaudeError("The connection to the Claude bridge ended during the reply.") from exc
 
     async def _local_lines(self, binary: str, payload: dict) -> AsyncIterator[bytes]:
         with TemporaryDirectory(prefix="gxbrain-claude-") as workdir:
@@ -252,11 +290,12 @@ class ClaudeHaikuClient:
                     "--output-format", "stream-json", "--verbose", "--include-partial-messages",
                     "--tools", "", "--strict-mcp-config", "--setting-sources", "",
                     "--no-session-persistence", "--system-prompt", payload["system"],
-                    cwd=workdir, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.DEVNULL, limit=1024 * 1024,
+                    cwd=workdir, env=self._cli_env(),
+                    stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE, limit=1024 * 1024,
                 )
             except OSError as exc:
-                raise ClaudeError(f"Could not start local Claude Code: {exc}") from exc
+                raise ClaudeError(f"Could not start Claude Code on GX10: {exc}") from exc
             try:
                 try:
                     process.stdin.write(payload["prompt"].encode("utf-8"))
@@ -267,25 +306,35 @@ class ClaudeHaikuClient:
                     process.stdin.close()
                 async for line in process.stdout:
                     yield line
-                if await process.wait():
-                    raise ClaudeError("Local Claude Code exited with an error.")
+                rc = await process.wait()
+                if rc:
+                    err = ""
+                    if process.stderr:
+                        raw_err = await process.stderr.read()
+                        err = raw_err.decode("utf-8", errors="replace").strip()[:240]
+                    raise ClaudeError(f"Claude Code on GX10 failed: {err}" if err else "Claude Code on GX10 exited with an error.")
             finally:
                 await _stop_process(process)
 
     async def _lines(self, req: dict) -> AsyncIterator[bytes]:
         payload = {"system": system_prompt(req), "prompt": transcript(req)}
-        lines = self._bridge_lines(payload)
-        try:
-            async for line in lines:
-                yield line
-            return
-        except BridgeUnavailable:
-            binary = shutil.which("claude")
+        if self._url:
+            lines = self._bridge_lines(payload)
+            try:
+                async for line in lines:
+                    yield line
+                return
+            except BridgeUnavailable:
+                binary = self._find_binary()
+                if not binary:
+                    raise
+                log.info("Configured Claude bridge unavailable; using local Claude Code")
+            finally:
+                await lines.aclose()
+        else:
+            binary = self._find_binary()
             if not binary:
-                raise
-            log.info("Mac bridge unavailable; using local Claude Code")
-        finally:
-            await lines.aclose()
+                raise ClaudeError("Claude Code is not installed on the GX10.")
 
         lines = self._local_lines(binary, payload)
         try:

@@ -108,7 +108,7 @@ def create_app(config: Config | None = None, *, auth=None, settings=None, claude
     auth = Auth(config.data_dir) if auth is None else auth
     settings = SettingsStore(config.data_dir) if settings is None else settings
     if claude is None:
-        claude = ClaudeHaikuClient(config.claude_url, config.claude_token_file)
+        claude = ClaudeHaikuClient(config.claude_url, config.claude_token_file, claude_bin=config.claude_bin)
     if tts is None:
         from .voice.kokoro_tts import KokoroTTS
 

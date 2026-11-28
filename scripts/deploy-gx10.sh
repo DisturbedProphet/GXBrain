@@ -70,8 +70,9 @@ Environment=GXBRAIN_HOST=127.0.0.1
 Environment=GXBRAIN_PORT=$GXBRAIN_PORT
 Environment=GXBRAIN_DATA_DIR=$DATA_DIR
 Environment=GXBRAIN_STATIC_DIR=$REMOTE_DIR/dist
-Environment=GXBRAIN_CLAUDE_URL=http://127.0.0.1:8798
-Environment=GXBRAIN_CLAUDE_TOKEN_FILE=/home/gaustin/room-brain/data/mac_claude.token
+Environment=GXBRAIN_CLAUDE_URL=
+Environment=GXBRAIN_CLAUDE_BIN=/home/gaustin/.local/bin/claude
+Environment=GXBRAIN_CLAUDE_TOKEN_FILE=$DATA_DIR/claude-oauth.token
 Environment=GXBRAIN_FOL_DATA_DIR=/home/gaustin/.local/share/fol-server
 Environment=GXBRAIN_FOL_URL=http://127.0.0.1:47832
 Environment=GXBRAIN_SEARXNG_URL=http://127.0.0.1:8888

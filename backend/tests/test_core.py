@@ -250,7 +250,7 @@ class AsyncCoreTests(unittest.IsolatedAsyncioTestCase):
                     patch.object(claude, "_bridge_lines", no_mac):
                 status = await claude.status()
                 result = await collect(claude.stream([{"role": "user", "content": "ping"}], []))
-        self.assertEqual((status["source"], status["signed_in"]), ("local_cli", True))
+        self.assertEqual((status["source"], status["signed_in"]), ("gx10_cli", True))
         self.assertEqual(result[-2]["choices"][0]["delta"]["content"], "pong")
 
     async def test_tool_round_limit_allows_a_final_answer(self):

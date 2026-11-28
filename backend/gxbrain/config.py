@@ -49,8 +49,9 @@ class Config:
     port: int = 47840
     data_dir: Path = field(default_factory=lambda: _home("~/.local/share/gxbrain"))
     static_dir: Path = field(default_factory=_static_dir)
-    claude_url: str = "http://127.0.0.1:8798"
-    claude_token_file: Path = field(default_factory=lambda: _home("~/room-brain/data/mac_claude.token"))
+    claude_url: str = ""
+    claude_token_file: Path = field(default_factory=lambda: _home("~/.local/share/gxbrain/claude-oauth.token"))
+    claude_bin: str = ""
     fol_data_dir: Path = field(default_factory=lambda: _home("~/.local/share/fol-server"))
     fol_url: str = "http://127.0.0.1:47832"
     searxng_url: str = "http://127.0.0.1:8888"
