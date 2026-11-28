@@ -175,18 +175,27 @@ export class E2EEVault {
   }
 
   async unlock(passphrase: string, remember?: boolean): Promise<boolean> {
-    const meta = this.meta;
+    let meta = this.meta;
     if (!meta?.initialized) throw new Error('Set up the vault first.');
     if (meta.version !== 1 || meta.iterations !== VAULT_ITERATIONS) throw new Error('Unsupported vault configuration.');
     const generation = this.generation;
-    const key = await deriveVaultKey(passphrase, meta.salt);
-    if (!await verifyCanary(key, meta.canary_iv, meta.canary_ct)) throw new Error('Incorrect vault passphrase.');
+    let key = await deriveVaultKey(passphrase, meta.salt);
+    let matchedLocal = await verifyCanary(key, meta.canary_iv, meta.canary_ct);
+    if (!matchedLocal && STATIC_MODE) {
+      const switched = await this.tryUnlockFromBundledSeed(passphrase, generation, meta.salt);
+      if (switched) {
+        meta = switched.meta;
+        key = switched.key;
+        matchedLocal = true;
+      }
+    }
+    if (!matchedLocal) throw new Error('Incorrect vault passphrase.');
     await this.enqueue(async () => {
       this.assertCurrent(generation);
       await this.finishMigration(generation);
     });
     this.assertCurrent(generation);
-    const [facts, settings, scenes, history, credentials] = await Promise.all([
+    let [facts, settings, scenes, history, credentials] = await Promise.all([
       this.readItem<{ facts: string[] }>(key, 'facts', 'all'),
       this.readItem<SettingsData>(key, 'settings', 'main'),
       this.readItem<{ scenes: Record<string, LightScene> }>(key, 'scenes', 'all'),
@@ -194,6 +203,18 @@ export class E2EEVault {
       STATIC_MODE ? this.readItem<Partial<VaultCredentials>>(key, 'credentials', 'main') : undefined,
     ]);
     this.assertCurrent(generation);
+    const mergedCreds = { ...DEFAULT_CREDENTIALS, ...credentials };
+    const isEmptyShell = !mergedCreds.geminiApiKey && !mergedCreds.folUrl &&
+      !(facts?.facts?.length) && !history.turns.length;
+    if (STATIC_MODE && isEmptyShell) {
+      const switched = await this.tryUnlockFromBundledSeed(passphrase, generation, meta.salt);
+      if (switched) {
+        meta = switched.meta;
+        key = switched.key;
+        credentials = await this.readItem<Partial<VaultCredentials>>(key, 'credentials', 'main');
+        this.assertCurrent(generation);
+      }
+    }
     this.open(key, {
       facts: facts?.facts ?? [],
       settings: { ...DEFAULT_SETTINGS, ...settings },
@@ -309,6 +330,35 @@ export class E2EEVault {
     const response = await fetch('./vault-seed.json', { cache: 'no-store' });
     if (!response.ok) return undefined;
     return response.json();
+  }
+
+  private async tryUnlockFromBundledSeed(
+    passphrase: string,
+    generation: number,
+    currentSalt: string,
+  ): Promise<{ meta: Extract<VaultMeta, { initialized: true }>; key: CryptoKey } | undefined> {
+    try {
+      const payload = await this.fetchBundledSeed() as { meta?: VaultMeta } | undefined;
+      const seedMeta = payload?.meta;
+      if (!seedMeta?.initialized || seedMeta.salt === currentSalt || seedMeta.version !== 1 || seedMeta.iterations !== VAULT_ITERATIONS) {
+        return undefined;
+      }
+      const seedKey = await deriveVaultKey(passphrase, seedMeta.salt);
+      if (!await verifyCanary(seedKey, seedMeta.canary_iv, seedMeta.canary_ct)) return undefined;
+      this.assertCurrent(generation);
+      await this.enqueue(async () => {
+        this.assertCurrent(generation);
+        await importLocalVaultBackup(payload);
+      });
+      this.assertCurrent(generation);
+      const nextMeta = await fetchVaultMeta();
+      this.assertCurrent(generation);
+      if (!nextMeta.initialized) return undefined;
+      this.meta = nextMeta;
+      return { meta: nextMeta, key: seedKey };
+    } catch {
+      return undefined;
+    }
   }
 
   private async tryBootstrapSeed(generation: number): Promise<boolean> {
