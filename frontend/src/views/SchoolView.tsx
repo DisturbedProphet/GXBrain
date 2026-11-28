@@ -1,10 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, CalendarClock, ChevronDown, ChevronRight, ExternalLink, FileText, GraduationCap, ListChecks, PartyPopper, RefreshCw, Sparkles } from 'lucide-react';
 import { fetchFolCourse, fetchFolSummary, fetchFolTopicContent } from '../lib/api';
+import { fetchStaticFolCourse, fetchStaticFolSummary, fetchStaticFolTopicContent, type FolCredentials } from '../lib/folClient';
+import { isStaticMode } from '../lib/staticConfig';
+import { useVault, vault } from '../lib/vault';
 import type { FolAnnouncement, FolCourseDetail, FolCourseSummary, FolModuleItem, FolSummary, FolTopicContent, FolTopicItem, FolUpcomingItem } from '../lib/types';
 import '../styles/views.css';
 
 export interface SchoolViewProps {
+  onOpenSetup: () => void;
+  onOpenVault: () => void;
   onAskAbout: (prompt: string, contextLabel: string) => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
 }
@@ -111,7 +116,34 @@ function ModuleList({ modules, openTopic, ask }: {
   ));
 }
 
-export function SchoolView({ onAskAbout, onToast }: SchoolViewProps) {
+export function SchoolView(props: SchoolViewProps) {
+  const { phase } = useVault();
+  if (!isStaticMode()) return <ConnectedSchool {...props} />;
+
+  const { folUrl, folToken } = vault.getCredentials();
+  if (phase === 'unlocked' && folUrl && folToken) {
+    return <ConnectedSchool {...props} fol={{ folUrl, folToken }} />;
+  }
+
+  return <div className="gxv gxv-school">
+    <section className="gxv-card gxv-stack">
+      <GraduationCap size={24} aria-hidden="true" />
+      {phase === 'unlocked' ? <>
+        <h2>Connect FanshaweOnline</h2>
+        <p className="gxv-muted">Paste your FOL server URL and pairing token in Memory → Status to see courses and deadlines.</p>
+        <button className="gxv-button gxv-primary" onClick={props.onOpenSetup}>Open Status</button>
+      </> : phase === 'checking' ? <p role="status">Checking vault…</p> : <>
+        <h2>{phase === 'uninitialized' ? 'Set up your vault' : 'Unlock your vault'}</h2>
+        <p className="gxv-muted">Your FanshaweOnline connection is stored in the encrypted vault.</p>
+        <button className="gxv-button gxv-primary" onClick={props.onOpenVault}>
+          {phase === 'uninitialized' ? 'Set up vault' : 'Open vault'}
+        </button>
+      </>}
+    </section>
+  </div>;
+}
+
+function ConnectedSchool({ onAskAbout, onToast, fol }: SchoolViewProps & { fol?: FolCredentials }) {
   const [summary, setSummary] = useState<FolSummary>();
   const [loading, setLoading] = useState(false);
   const [offline, setOffline] = useState(false);
@@ -145,7 +177,7 @@ export function SchoolView({ onAskAbout, onToast }: SchoolViewProps) {
     setRefreshed(false);
     clearTimeout(refreshTimer.current);
     try {
-      const data = await fetchFolSummary();
+      const data = await (fol ? fetchStaticFolSummary(fol, showFeedback) : fetchFolSummary());
       if (request !== summaryRequest.current) return;
       setSummary(data);
       setOffline(false);
@@ -164,6 +196,13 @@ export function SchoolView({ onAskAbout, onToast }: SchoolViewProps) {
   }
 
   useEffect(() => {
+    setSummary(undefined);
+    setCourse(undefined);
+    setDetail(undefined);
+    setTopic(undefined);
+    setContent(undefined);
+    setDeadline(undefined);
+    setDeadlineDetail(undefined);
     void refresh();
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => {
@@ -173,7 +212,7 @@ export function SchoolView({ onAskAbout, onToast }: SchoolViewProps) {
       clearInterval(timer);
       clearTimeout(refreshTimer.current);
     };
-  }, []);
+  }, [fol?.folUrl, fol?.folToken]);
 
   useEffect(() => {
     if (course) backButton.current?.focus();
@@ -191,7 +230,7 @@ export function SchoolView({ onAskAbout, onToast }: SchoolViewProps) {
     setTopic(undefined);
     setDetailError('');
     try {
-      const data = await fetchFolCourse(next.id);
+      const data = await (fol ? fetchStaticFolCourse(fol, next.id) : fetchFolCourse(next.id));
       if (request === navRequest.current) setDetail(data);
     } catch (error) {
       if (request === navRequest.current) setDetailError(error instanceof Error ? error.message : 'Course unavailable');
@@ -205,7 +244,7 @@ export function SchoolView({ onAskAbout, onToast }: SchoolViewProps) {
     setContent(undefined);
     setDetailError('');
     try {
-      const data = await fetchFolTopicContent(course.id, next.id);
+      const data = await (fol ? fetchStaticFolTopicContent(fol, course.id, next.id) : fetchFolTopicContent(course.id, next.id));
       if (request === navRequest.current) setContent(data);
     } catch (error) {
       if (request === navRequest.current) setDetailError(error instanceof Error ? error.message : 'Topic unavailable');
@@ -228,7 +267,7 @@ export function SchoolView({ onAskAbout, onToast }: SchoolViewProps) {
     setDeadlineDetail(undefined);
     setShowDeadlineDescription(false);
     try {
-      const data = await fetchFolCourse(item.course_id);
+      const data = await (fol ? fetchStaticFolCourse(fol, item.course_id) : fetchFolCourse(item.course_id));
       if (request === deadlineRequest.current) setDeadlineDetail(data);
     } catch {
       // The deadline already has enough information to stay usable.
@@ -378,7 +417,7 @@ export function SchoolView({ onAskAbout, onToast }: SchoolViewProps) {
         <div className="gxv-course-grid"><div className="gxv-card gxv-skeleton gxv-row-skeleton" /><div className="gxv-card gxv-skeleton gxv-row-skeleton" /></div>
       </div>}
       {summary && !summary.available && <div className="gxv-card gxv-warning gxv-stack" role="status">
-        <p>FanshaweOnline data is unavailable. Re-sync on GX10, then retry.</p>
+        <p>{fol ? 'FanshaweOnline data is unavailable. Sync your FOL companion, then retry.' : 'FanshaweOnline data is unavailable. Re-sync on GX10, then retry.'}</p>
         <button className="gxv-button" onClick={() => refresh(true)} disabled={loading}>Retry</button>
       </div>}
       {summary?.available && <>

@@ -6,11 +6,15 @@ import { VaultUnlockModal } from './components/VaultUnlockModal';
 import { Toast } from './components/Toast';
 import { runningToolLabel } from './components/ToolPill';
 import { fetchFolSummary, fetchStatus, streamChat, synthesizeTts, transcribeAudio } from './lib/api';
+import { resolveChirp3Voice, synthesizeChirp3 } from './lib/chirpTts';
+import { fetchStaticFolSummary, invalidateFolCache } from './lib/folClient';
+import { streamGeminiChat, transcribeWithGemini } from './lib/geminiAgent';
+import { isStaticMode } from './lib/staticConfig';
 import { MicRecorder, VoiceAudioController } from './lib/audio';
 import type { CoreState } from './components/ApertureCore';
 import { DEFAULT_LIGHT_SCENES, DEFAULT_LIGHT_STATE, lightTransport, usesPhoneLights } from './lib/keepsmile';
 import { useVault, vault } from './lib/vault';
-import type { ChatRequest, ClientAction, LightState, SystemStatus, TabId, VaultHistoryTurn } from './lib/types';
+import type { ChatRequest, ChatStreamCallbacks, ClientAction, LightState, SystemStatus, TabId, VaultHistoryTurn } from './lib/types';
 import { LightsView } from './views/LightsView';
 import { SchoolView } from './views/SchoolView';
 import { MemoryView } from './views/MemoryView';
@@ -79,6 +83,7 @@ interface Operation {
 }
 
 export function App() {
+  const staticMode = isStaticMode();
   const [tab, setTab] = useState<TabId>('talk');
   const [visited, setVisited] = useState<Set<TabId>>(() => new Set(['talk']));
   const [messages, setMessages] = useState<TalkMessage[]>([]);
@@ -93,19 +98,22 @@ export function App() {
   const [playbackId, setPlaybackId] = useState<string | null>(null);
   const [playedIds, setPlayedIds] = useState<Set<string>>(() => new Set());
   const [status, setStatus] = useState<SystemStatus>();
-  const [offline, setOffline] = useState(false);
+  const [offline, setOffline] = useState(() => !navigator.onLine);
   const [lightState, setLightState] = useState<LightState>();
   const lightStateRef = useRef<LightState | undefined>(undefined);
   const [vaultDialog, setVaultDialog] = useState(false);
   const manuallyLocked = useRef(false);
   const { phase: vaultPhase } = useVault();
-  const mustUnlock = Boolean(status?.e2ee?.required || status?.e2ee?.vault_initialized);
+  const credentials = vault.getCredentials();
+  const folUrl = credentials.folUrl;
+  const folToken = credentials.folToken;
+  const mustUnlock = staticMode || Boolean(status?.e2ee?.required || status?.e2ee?.vault_initialized);
   const [scrolled, setScrolled] = useState(false);
   const [due, setDue] = useState(0);
   const [nextGlance, setNextGlance] = useState<{ label: string; meta: string } | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [schoolRevision, setSchoolRevision] = useState(0);
-  const [memoryRevision, setMemoryRevision] = useState(0);
+  const [memoryRoute, setMemoryRoute] = useState<{ section: 'Status' | 'History'; revision: number }>();
   const [toast, setToast] = useState<{ message: string; error?: boolean }>();
   const talk = useRef<HTMLElement>(null);
   const lights = useRef<HTMLElement>(null);
@@ -122,6 +130,8 @@ export function App() {
   const recording = useRef<{ hold: boolean; started: number; voiceAt: number; ready: boolean; timeout?: number } | null>(null);
   const transcribing = useRef(0);
   const statusRequest = useRef(0);
+  const dueRequest = useRef(0);
+  const voiceRequest = useRef<AbortController | null>(null);
   const toastTimer = useRef(0);
   const meterActive = useRef(false);
 
@@ -138,6 +148,10 @@ export function App() {
   }, []);
 
   const refreshStatus = useCallback(async () => {
+    if (staticMode) {
+      setOffline(!navigator.onLine);
+      return;
+    }
     const request = ++statusRequest.current;
     try {
       const next = await fetchStatus();
@@ -147,7 +161,7 @@ export function App() {
     } catch {
       if (request === statusRequest.current) setOffline(true);
     }
-  }, []);
+  }, [staticMode]);
 
   const publishLightState = useCallback((next: LightState) => {
     lightStateRef.current = next;
@@ -165,8 +179,19 @@ export function App() {
     }
   }, [vaultPhase, mustUnlock]);
 
-  const refreshDue = useCallback(async () => {
-    const summary = await fetchFolSummary();
+  const refreshDue = useCallback(async (forceRefresh = false) => {
+    const request = ++dueRequest.current;
+    const creds = vault.getCredentials();
+    if (staticMode && (!vault.isUnlocked || !creds.folUrl || !creds.folToken)) {
+      setDue(0);
+      setNextGlance(null);
+      return false;
+    }
+    const summary = staticMode ? await fetchStaticFolSummary(creds, forceRefresh) : await fetchFolSummary();
+    if (request !== dueRequest.current || (staticMode &&
+      (!vault.isUnlocked || creds.folUrl !== vault.getCredentials().folUrl || creds.folToken !== vault.getCredentials().folToken))) {
+      return false;
+    }
     const now = Date.now();
     const open = summary.upcoming.filter(({ due_date, status }) => {
       const date = Date.parse(due_date);
@@ -178,10 +203,15 @@ export function App() {
       label: `${friendlyCourse(soonest.course_code)} · ${soonest.title}`,
       meta: shortCountdown(soonest.due_date),
     } : null);
-  }, []);
+    return summary.available;
+  }, [staticMode]);
 
   useEffect(() => {
     const refresh = () => {
+      if (staticMode) {
+        setOffline(!navigator.onLine);
+        return;
+      }
       if (document.hidden) return;
       void refreshStatus();
       void refreshDue().catch(() => {});
@@ -197,7 +227,23 @@ export function App() {
       window.removeEventListener('offline', refresh);
       document.removeEventListener('visibilitychange', refresh);
     };
-  }, [refreshStatus, refreshDue]);
+  }, [refreshStatus, refreshDue, staticMode]);
+
+  useEffect(() => {
+    if (!staticMode) return;
+    if (vaultPhase !== 'unlocked') invalidateFolCache();
+    setDue(0);
+    setNextGlance(null);
+    const refresh = () => { void refreshDue().catch(() => {}); };
+    refresh();
+    window.addEventListener('online', refresh);
+    const timer = window.setInterval(refresh, 60_000);
+    return () => {
+      dueRequest.current++;
+      window.removeEventListener('online', refresh);
+      window.clearInterval(timer);
+    };
+  }, [staticMode, vaultPhase, folUrl, folToken, refreshDue]);
 
   useEffect(() => {
     function viewport() {
@@ -278,6 +324,8 @@ export function App() {
       }));
     }
     playbackRequest.current++;
+    voiceRequest.current?.abort();
+    voiceRequest.current = null;
     playback.current = null;
     audio.stopPlayback(fade);
     setPhase('idle');
@@ -296,22 +344,37 @@ export function App() {
     vault.lock();
   }
 
-  async function handleClientAction(action: ClientAction) {
+  async function handleClientAction(action: ClientAction, isCurrent: () => boolean) {
     if (action.target === 'vault') {
       if (action.op === 'add_fact') await vault.addFact(action.fact);
       else await vault.forgetFactsMatching(action.query);
       return;
     }
     await lightTransport.sendRawFramesHex(action.frames_hex);
+    if (!isCurrent()) return;
     publishLightState(action.state);
     if (action.saved_scene) {
       await vault.saveScene(action.saved_scene.name, action.saved_scene.scene);
     }
   }
 
+  function requireStaticGemini() {
+    if (!vault.isUnlocked) {
+      setVaultDialog(true);
+      return false;
+    }
+    if (!vault.getCredentials().geminiApiKey.trim()) {
+      showToast('Add your Gemini API key in Memory → Status', 'error');
+      goToMemory('Status');
+      return false;
+    }
+    return true;
+  }
+
   function send(value: string, mode: 'text' | 'voice' = 'text') {
     const text = value.trim();
-    if (!text) return;
+    if (!text || (staticMode && !requireStaticGemini())) return;
+    const creds = staticMode ? vault.getCredentials() : undefined;
     const { phase: currentVaultPhase } = vault.getSnapshot();
     if (!vault.isUnlocked && (mustUnlock || !['uninitialized', 'unavailable'].includes(currentVaultPhase))) {
       setVaultDialog(true);
@@ -346,7 +409,6 @@ export function App() {
     let actionWork = Promise.resolve();
     const actionIds = new Set<string>();
     const secure = vault.isUnlocked;
-    const phoneLights = usesPhoneLights(status?.lights.mode);
     let chatSession = session.current ?? (secure ? crypto.randomUUID() : undefined);
     let failure = '';
     let audioFailure = false;
@@ -357,7 +419,7 @@ export function App() {
         const { kokoro_voice, kokoro_speed, auto_speak, persona } = vault.getSettings();
         Object.assign(request, {
           e2ee_mode: true,
-          speak: auto_speak,
+          speak: auto_speak && (!creds || Boolean(creds.gcpTtsApiKey.trim())),
           ephemeral_facts: vault.getFacts(),
           recent_turns: vault.getHistory().slice(0, 8).reverse().map(({ user_text, assistant_text }) => ({ user_text, assistant_text })),
           client_preferences: { kokoro_voice, kokoro_speed, persona },
@@ -367,13 +429,13 @@ export function App() {
         request.light_state = lightStateRef.current ?? status?.lights.state ?? DEFAULT_LIGHT_STATE;
         request.light_scenes = { ...DEFAULT_LIGHT_SCENES, ...(secure ? vault.getScenes() : {}) };
       }
-      return streamChat(request, {
+      const callbacks: ChatStreamCallbacks = {
         onSession: (next) => { if (current()) chatSession = session.current = next; },
         onClientAction: (action) => {
           if (!current() || actionIds.has(action.id)) return;
           actionIds.add(action.id);
           actionWork = actionWork.then(async () => {
-            if (current()) await handleClientAction(action);
+            if (current()) await handleClientAction(action, current);
           }).catch((error: unknown) => {
             if (current()) showToast(error instanceof Error ? error.message : 'Couldn’t apply the phone action.', 'error');
           });
@@ -433,7 +495,13 @@ export function App() {
           patchMessage(assistant, (message) => ({ ...message, text: answer, streaming: false, turnId: result.turn_id }));
         },
         onError: (message) => { if (current()) failure = message; },
-      }, ongoing.controller.signal);
+      };
+      const signal = ongoing.controller.signal;
+      return creds ? streamGeminiChat(request, {
+        geminiApiKey: creds.geminiApiKey, geminiModel: creds.geminiModel,
+        gcpTtsApiKey: creds.gcpTtsApiKey, folUrl: creds.folUrl, folToken: creds.folToken,
+        recallHistory: (query, limit) => vault.getHistory(query).slice(0, limit),
+      }, callbacks, signal) : streamChat(request, callbacks, signal);
     }).then(async () => {
       await actionWork;
       if (!current()) return;
@@ -454,7 +522,7 @@ export function App() {
   }
 
   async function startRecording(hold: boolean, fade = 0) {
-    if (recording.current) return;
+    if (recording.current || (staticMode && !requireStaticGemini())) return;
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
       setPhase('disabled');
       return;
@@ -499,13 +567,24 @@ export function App() {
         setPhase('idle');
         return;
       }
-      const { text } = await transcribeAudio(blob);
-      if (request !== transcribing.current) return;
-      if (text.trim()) send(text, 'voice');
+      if (staticMode && !requireStaticGemini()) {
+        setPhase('idle');
+        return;
+      }
+      const controller = new AbortController();
+      voiceRequest.current = controller;
+      const { geminiApiKey, geminiModel } = vault.getCredentials();
+      const result = await (staticMode
+        ? transcribeWithGemini(blob, { apiKey: geminiApiKey, model: geminiModel, signal: controller.signal })
+        : transcribeAudio(blob)).finally(() => {
+        if (voiceRequest.current === controller) voiceRequest.current = null;
+      });
+      if (request !== transcribing.current || controller.signal.aborted) return;
+      if (result.text.trim()) send(result.text, 'voice');
       else setPhase('error', 'No speech detected.');
-    } catch {
-      if (request !== transcribing.current || cancel) return;
-      setPhase('error', 'Could not transcribe the recording.');
+    } catch (error) {
+      if (request !== transcribing.current || cancel || (error instanceof DOMException && error.name === 'AbortError')) return;
+      setPhase('error', staticMode && error instanceof Error ? error.message : 'Could not transcribe the recording.');
       haptic(true);
     }
   }
@@ -551,19 +630,38 @@ export function App() {
       stop();
       return;
     }
-    if (recording.current) await endRecording(true);
+    const { gcpTtsApiKey } = vault.getCredentials();
+    if (staticMode && !vault.isUnlocked) {
+      setVaultDialog(true);
+      return;
+    }
+    if (staticMode && !gcpTtsApiKey.trim()) {
+      showToast('Add your Google Cloud TTS key in Memory → Status for Chirp 3 voices', 'error');
+      goToMemory('Status');
+      return;
+    }
+    if (recording.current) void endRecording(true);
     stop();
     const request = playbackRequest.current;
     unlock();
+    const controller = new AbortController();
+    voiceRequest.current = controller;
+    const settings = vault.isUnlocked ? vault.getSettings() : undefined;
     try {
-      const wav = await synthesizeTts(message.text,
-        vault.isUnlocked ? vault.getSettings().kokoro_voice : undefined,
-        vault.isUnlocked ? vault.getSettings().kokoro_speed : undefined);
+      const buffer = staticMode
+        ? (await synthesizeChirp3(message.text, {
+          apiKey: gcpTtsApiKey, voice: settings?.kokoro_voice, speed: settings?.kokoro_speed, signal: controller.signal,
+        })).buffer
+        : await synthesizeTts(message.text, settings?.kokoro_voice, settings?.kokoro_speed);
       if (request !== playbackRequest.current) return;
       playback.current = message.id;
-      await audio.playArrayBuffer(wav);
-    } catch {
-      if (request === playbackRequest.current) showToast('Could not play that response.', 'error');
+      await audio.playArrayBuffer(buffer);
+    } catch (error) {
+      if (request === playbackRequest.current) showToast(
+        staticMode && error instanceof Error ? error.message : 'Could not play that response.', 'error',
+      );
+    } finally {
+      if (voiceRequest.current === controller) voiceRequest.current = null;
     }
   }
 
@@ -594,21 +692,31 @@ export function App() {
   }
 
   function goToMemory(section: 'Status' | 'History') {
-    try {
-      localStorage.setItem('gxbrain.memory.segment', section);
-    } catch {
-      // Memory still opens when storage is unavailable.
+    if (!staticMode) {
+      try { localStorage.setItem('gxbrain.memory.segment', section); } catch { /* Navigation still works. */ }
     }
-    if (visited.has('memory')) setMemoryRevision((revision) => revision + 1);
+    setMemoryRoute(current => ({ section, revision: (current?.revision ?? 0) + 1 }));
     if (tab !== 'memory') focusTab('memory');
     else memory.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function handleCredentialsChanged() {
+    invalidateFolCache();
+    setDue(0);
+    setNextGlance(null);
+    void refreshDue().catch(() => {});
+    setSchoolRevision(n => n + 1);
+  }
+
   async function refreshSchool() {
+    if (staticMode) {
+      if (!vault.isUnlocked) { setVaultDialog(true); return; }
+      if (!folUrl || !folToken) { goToMemory('Status'); return; }
+    }
     if (syncing) return;
     setSyncing(true);
     try {
-      await refreshDue();
+      if (!await refreshDue(true) && staticMode) return;
       setSchoolRevision((n) => n + 1);
       showToast('School refreshed');
     } catch {
@@ -618,7 +726,14 @@ export function App() {
     }
   }
 
-  const phoneLights = usesPhoneLights(status?.lights.mode);
+  const phoneLights = staticMode || usesPhoneLights(status?.lights.mode);
+  const headerStatus = !staticMode ? statusPill(status, offline)
+    : offline ? { label: 'Offline', tone: 'danger' } as const
+    : vaultPhase === 'checking' ? { label: 'Checking…', tone: 'checking' } as const
+    : vaultPhase === 'uninitialized' ? { label: 'Set up vault', tone: 'warn' } as const
+    : vaultPhase !== 'unlocked' ? { label: vaultPhase === 'locked' ? 'Vault locked' : 'Vault unavailable', tone: 'warn' } as const
+    : !credentials.geminiApiKey.trim() ? { label: 'Add API key', tone: 'warn' } as const
+    : { label: 'Ready', tone: 'ok' } as const;
   const preferences = vaultPhase === 'unlocked' ? vault.getSettings() : undefined;
   const activity = phase === 'listening' ? 'listening' : speaking ? 'speaking' : undefined;
   const displayedPhase = speaking ? 'speaking' : phase;
@@ -630,11 +745,14 @@ export function App() {
       <label id="app-haptic" className="haptic" aria-hidden="true">
         <input type="checkbox" tabIndex={-1} {...{ switch: '' }} />
       </label>
-      <Header tab={tab} status={statusPill(status, offline)} activity={activity} syncing={syncing}
+      <Header tab={tab} engine={staticMode ? 'Gemini' : undefined} status={headerStatus} activity={activity} syncing={syncing}
         onNew={newConversation} onRefreshSchool={() => void refreshSchool()} onActivity={() => {
           if (speaking) stop();
           else if (phase === 'listening') focusTab('talk');
-          else if (offline || !status) void refreshStatus();
+          else if (staticMode) {
+            if (vaultPhase === 'unlocked') goToMemory('Status');
+            else setVaultDialog(true);
+          } else if (offline || !status) void refreshStatus();
           else goToMemory('Status');
         }} />
       <TalkView viewRef={talk} active={tab === 'talk'} messages={messages} composer={composer} setComposer={setComposer}
@@ -648,7 +766,7 @@ export function App() {
           if (previous) send(previous.text, previous.mode);
         }}
         onPlayback={(message) => void playMessage(message)} playbackId={playbackId}
-        playedIds={playedIds} nextGlance={nextGlance} voiceLabel={preferences?.kokoro_voice ?? status?.kokoro.voice}
+        playedIds={playedIds} nextGlance={nextGlance} voiceLabel={staticMode ? resolveChirp3Voice(preferences?.kokoro_voice) : preferences?.kokoro_voice ?? status?.kokoro.voice}
         onOpenSchool={() => focusTab('school')} onLights={() => focusTab('lights')} onHistory={() => goToMemory('History')} onScroll={setScrolled} />
       <section id="lights" ref={lights} className="view sibling-view" role="tabpanel" aria-labelledby="tab-lights" hidden={tab !== 'lights'}
         tabIndex={0} onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}>
@@ -657,13 +775,14 @@ export function App() {
       </section>
       <section id="school" ref={school} className="view sibling-view" role="tabpanel" aria-labelledby="tab-school" hidden={tab !== 'school'}
         tabIndex={0} onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}>
-        {visited.has('school') && <SchoolView key={schoolRevision} onAskAbout={handleAskAbout} onToast={showToast} />}
+        {visited.has('school') && <SchoolView key={schoolRevision} onAskAbout={handleAskAbout} onToast={showToast}
+          onOpenVault={() => setVaultDialog(true)} onOpenSetup={() => goToMemory('Status')} />}
       </section>
       <section id="memory" ref={memory} className="view sibling-view" role="tabpanel" aria-labelledby="tab-memory" hidden={tab !== 'memory'}
         tabIndex={0} onScroll={(event) => setScrolled(event.currentTarget.scrollTop > 4)}>
-        {visited.has('memory') && <MemoryView key={memoryRevision} onToast={showToast} onVoiceChanged={handleVoiceChanged}
+        {visited.has('memory') && <MemoryView key={memoryRoute?.revision} initialSection={memoryRoute?.section} onToast={showToast} onVoiceChanged={handleVoiceChanged}
           mustUnlock={mustUnlock} onOpenVault={() => setVaultDialog(true)} onLockVault={lockVault}
-          onSecretsUnlocked={() => void refreshStatus()} />}
+          onSecretsUnlocked={() => void refreshStatus()} onCredentialsChanged={handleCredentialsChanged} />}
       </section>
       {vaultDialog && <VaultUnlockModal onClose={() => setVaultDialog(false)} onToast={showToast} />}
       <BottomDock active={tab} due={due} onSelect={focusTab} />

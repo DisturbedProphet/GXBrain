@@ -1,16 +1,37 @@
 import { useSyncExternalStore } from 'react';
 import {
-  ApiError, deleteVaultItems, fetchKnowledge, fetchSettings, fetchVaultItems, fetchVaultMeta, putVaultItem, putVaultMeta,
+  ApiError, fetchKnowledge, fetchSettings,
+  deleteVaultItems as deleteServerVaultItems, fetchVaultItems as fetchServerVaultItems,
+  fetchVaultMeta as fetchServerVaultMeta, putVaultItem as putServerVaultItem, putVaultMeta as putServerVaultMeta,
 } from './api';
 import {
   createCanary, createVaultSalt, decryptJson, deleteSavedPassphrase, deriveVaultKey, encryptJson,
   getSavedPassphrase, savePassphrase, VAULT_ITERATIONS, verifyCanary,
 } from './crypto';
-import type { CipherPacket, LightScene, SettingsData, VaultHistoryTurn, VaultMeta, VaultNamespace } from './types';
+import {
+  deleteLocalVaultItems, exportLocalVaultBackup, getLocalVaultItems, getLocalVaultMeta,
+  importLocalVaultBackup, putLocalVaultItem, putLocalVaultMeta,
+} from './localVaultStore';
+import type {
+  CipherPacket, LightScene, SettingsData, VaultBackupPayload, VaultCredentials, VaultHistoryTurn, VaultMeta, VaultNamespace,
+} from './types';
+
+const STATIC_MODE = import.meta.env.VITE_BACKEND_MODE !== '1';
+export const isStaticVault = () => STATIC_MODE;
+
+const fetchVaultMeta = STATIC_MODE ? getLocalVaultMeta : fetchServerVaultMeta;
+const putVaultMeta = STATIC_MODE ? putLocalVaultMeta : putServerVaultMeta;
+const fetchVaultItems = STATIC_MODE ? getLocalVaultItems : fetchServerVaultItems;
+const putVaultItem = STATIC_MODE ? putLocalVaultItem : putServerVaultItem;
+const deleteVaultItems = STATIC_MODE ? deleteLocalVaultItems : deleteServerVaultItems;
 
 type VaultPhase = 'checking' | 'unavailable' | 'error' | 'uninitialized' | 'locked' | 'unlocked';
 const DEFAULT_SETTINGS: SettingsData = {
-  kokoro_voice: 'am_michael:55,bm_george:30,bm_lewis:15', kokoro_speed: 1, auto_speak: true, persona: '',
+  kokoro_voice: STATIC_MODE ? 'en-US-Chirp3-HD-Charon' : 'am_michael:55,bm_george:30,bm_lewis:15',
+  kokoro_speed: 1, auto_speak: true, persona: '',
+};
+const DEFAULT_CREDENTIALS: VaultCredentials = {
+  geminiApiKey: '', gcpTtsApiKey: '', geminiModel: 'gemini-3.5-flash-lite', folUrl: '', folToken: '',
 };
 
 interface VaultContents {
@@ -18,10 +39,15 @@ interface VaultContents {
   settings: SettingsData;
   scenes: Record<string, LightScene>;
   history: VaultHistoryTurn[];
+  credentials: VaultCredentials;
+  failedHistoryIds: Set<string>;
 }
 
 function emptyContents(): VaultContents {
-  return { facts: [], settings: { ...DEFAULT_SETTINGS }, scenes: {}, history: [] };
+  return {
+    facts: [], settings: { ...DEFAULT_SETTINGS }, scenes: {}, history: [],
+    credentials: { ...DEFAULT_CREDENTIALS }, failedHistoryIds: new Set(),
+  };
 }
 
 function wordsMatch(text: string, query: string) {
@@ -42,12 +68,12 @@ export class E2EEVault {
   private key?: CryptoKey;
   private data = emptyContents();
   private meta?: VaultMeta;
-  private snapshot = { phase: 'checking' as VaultPhase };
+  private snapshot = { phase: 'checking' as VaultPhase, failedHistoryCount: 0 };
   private listeners = new Set<() => void>();
   private initializing?: Promise<void>;
   private writes = Promise.resolve();
   private generation = 0;
-  private pendingMigration?: { namespace: 'facts' | 'settings'; id: string; packet: CipherPacket }[];
+  private pendingMigration?: { namespace: VaultNamespace; id: string; packet: CipherPacket }[];
 
   get isUnlocked() { return this.key !== undefined; }
 
@@ -59,7 +85,7 @@ export class E2EEVault {
   };
 
   private publish(phase = this.snapshot.phase) {
-    this.snapshot = { phase };
+    this.snapshot = { phase, failedHistoryCount: this.data.failedHistoryIds.size };
     this.listeners.forEach(listener => listener());
   }
 
@@ -94,20 +120,29 @@ export class E2EEVault {
     return this.initializing;
   }
 
-  async setup(passphrase: string, remember: boolean): Promise<boolean> {
+  setup(passphrase: string, remember: boolean): Promise<boolean> {
+    const generation = this.generation;
+    return this.enqueue(async () => {
+      this.assertCurrent(generation);
+      return this.setupVault(passphrase, remember);
+    });
+  }
+
+  private async setupVault(passphrase: string, remember: boolean): Promise<boolean> {
     if (this.snapshot.phase !== 'uninitialized') throw new Error('Vault setup is unavailable.');
     if (passphrase.normalize('NFC').length < 12) throw new Error('Use a passphrase of at least 12 characters.');
     const generation = ++this.generation;
     const salt = createVaultSalt();
     const [key, facts, settings] = await Promise.all([
       deriveVaultKey(passphrase, salt),
-      legacyData(fetchKnowledge, { facts: [] }),
-      legacyData(fetchSettings, DEFAULT_SETTINGS),
+      STATIC_MODE ? { facts: [] } : legacyData(fetchKnowledge, { facts: [] }),
+      STATIC_MODE ? { ...DEFAULT_SETTINGS } : legacyData(fetchSettings, DEFAULT_SETTINGS),
     ]);
-    const [canary, factsPacket, settingsPacket] = await Promise.all([
+    const [canary, factsPacket, settingsPacket, credentialsPacket] = await Promise.all([
       createCanary(key),
       encryptJson(key, 'facts', 'all', facts),
       encryptJson(key, 'settings', 'main', settings),
+      STATIC_MODE ? encryptJson(key, 'credentials', 'main', DEFAULT_CREDENTIALS) : undefined,
     ]);
     this.assertCurrent(generation);
     try {
@@ -122,6 +157,9 @@ export class E2EEVault {
       { namespace: 'facts', id: 'all', packet: factsPacket },
       { namespace: 'settings', id: 'main', packet: settingsPacket },
     ];
+    if (credentialsPacket) {
+      this.pendingMigration.push({ namespace: 'credentials', id: 'main', packet: credentialsPacket });
+    }
     this.publish('locked');
     await this.finishMigration(generation);
     this.assertCurrent(generation);
@@ -136,22 +174,26 @@ export class E2EEVault {
     const generation = this.generation;
     const key = await deriveVaultKey(passphrase, meta.salt);
     if (!await verifyCanary(key, meta.canary_iv, meta.canary_ct)) throw new Error('Incorrect vault passphrase.');
+    await this.enqueue(async () => {
+      this.assertCurrent(generation);
+      await this.finishMigration(generation);
+    });
     this.assertCurrent(generation);
-    await this.writes;
-    await this.finishMigration(generation);
-    this.assertCurrent(generation);
-    const [facts, settings, scenes, history] = await Promise.all([
+    const [facts, settings, scenes, history, credentials] = await Promise.all([
       this.readItem<{ facts: string[] }>(key, 'facts', 'all'),
       this.readItem<SettingsData>(key, 'settings', 'main'),
       this.readItem<{ scenes: Record<string, LightScene> }>(key, 'scenes', 'all'),
       this.readHistory(key),
+      STATIC_MODE ? this.readItem<Partial<VaultCredentials>>(key, 'credentials', 'main') : undefined,
     ]);
     this.assertCurrent(generation);
     this.open(key, {
       facts: facts?.facts ?? [],
       settings: { ...DEFAULT_SETTINGS, ...settings },
       scenes: scenes?.scenes ?? {},
-      history,
+      history: history.turns,
+      failedHistoryIds: history.failedIds,
+      credentials: { ...DEFAULT_CREDENTIALS, ...credentials },
     });
     return this.remember(passphrase, remember);
   }
@@ -206,15 +248,23 @@ export class E2EEVault {
       items.map(item => decryptJson<VaultHistoryTurn>(key, 'history', item.id, item.iv, item.ciphertext)),
     );
     const turns: VaultHistoryTurn[] = [];
-    for (const outcome of results) {
+    const failedIds = new Set<string>();
+    results.forEach((outcome, index) => {
       if (outcome.status === 'fulfilled') turns.push(outcome.value);
-    }
-    return turns;
+      else failedIds.add(items[index].id);
+    });
+    return { turns, failedIds };
+  }
+
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const work = this.writes.then(operation);
+    this.writes = work.then(() => {}, () => {});
+    return work;
   }
 
   private write<T>(update: (key: CryptoKey, generation: number) => Promise<T>): Promise<T> {
     const generation = this.generation;
-    const work = this.writes.then(async () => {
+    return this.enqueue(async () => {
       this.assertCurrent(generation);
       if (!this.key) throw new Error('Unlock the vault first.');
       const result = await update(this.key, generation);
@@ -222,8 +272,6 @@ export class E2EEVault {
       this.publish();
       return result;
     });
-    this.writes = work.then(() => {}, () => {});
-    return work;
   }
 
   private async persist(key: CryptoKey, generation: number, namespace: VaultNamespace, id: string, data: unknown) {
@@ -231,6 +279,50 @@ export class E2EEVault {
     this.assertCurrent(generation);
     if (!(await putVaultItem(namespace, id, packet)).ok) throw new Error('Vault sync failed.');
     this.assertCurrent(generation);
+  }
+
+  getCredentials(): VaultCredentials { return this.data.credentials; }
+
+  async updateCredentials(patch: Partial<VaultCredentials>): Promise<VaultCredentials> {
+    if (!STATIC_MODE) throw new Error('The credentials vault is available in static mode.');
+    return this.write(async (key, generation) => {
+      const latest = await this.readItem<Partial<VaultCredentials>>(key, 'credentials', 'main');
+      const credentials = { ...DEFAULT_CREDENTIALS, ...latest };
+      for (const field of Object.keys(DEFAULT_CREDENTIALS) as (keyof VaultCredentials)[]) {
+        const value = patch[field];
+        if (value !== undefined) credentials[field] = value.trim();
+      }
+      await this.persist(key, generation, 'credentials', 'main', credentials);
+      this.data.credentials = credentials;
+      return credentials;
+    });
+  }
+
+  async exportBackup(): Promise<VaultBackupPayload> {
+    if (!STATIC_MODE) throw new Error('Vault backups are available in static mode.');
+    return this.enqueue(exportLocalVaultBackup);
+  }
+
+  async importBackup(payload: unknown): Promise<void> {
+    if (!STATIC_MODE) throw new Error('Vault backups are available in static mode.');
+    await this.enqueue(async () => {
+      await importLocalVaultBackup(payload);
+      this.generation++;
+      this.key = undefined;
+      this.data = emptyContents();
+      this.pendingMigration = undefined;
+      this.meta = undefined;
+      this.publish('checking');
+      try {
+        const meta = await getLocalVaultMeta();
+        if (!meta.initialized) throw new Error('Could not load the imported vault.');
+        this.meta = meta;
+        this.publish('locked');
+      } catch (error) {
+        this.publish('error');
+        throw error;
+      }
+    });
   }
 
   getFacts() { return this.data.facts; }
@@ -278,6 +370,7 @@ export class E2EEVault {
     return this.write(async (key, generation) => {
       await this.persist(key, generation, 'history', turn.id, turn);
       this.data.history = [...this.data.history.filter(item => item.id !== turn.id), turn];
+      this.data.failedHistoryIds.delete(turn.id);
     });
   }
 
@@ -286,6 +379,8 @@ export class E2EEVault {
       if (!(await deleteVaultItems('history', id)).ok) throw new Error('Could not delete encrypted history.');
       this.assertCurrent(generation);
       this.data.history = id === undefined ? [] : this.data.history.filter(turn => turn.id !== id);
+      if (id === undefined) this.data.failedHistoryIds.clear();
+      else this.data.failedHistoryIds.delete(id);
     });
   }
 

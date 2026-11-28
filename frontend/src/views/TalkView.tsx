@@ -61,6 +61,22 @@ const shortcuts = [
   { label: 'Announcements', Icon: Megaphone, action: 'send', value: 'Any new announcements?' },
 ] as const;
 
+export function formatVoiceLabel(id: string) {
+  const chirp = /^[a-z]{2}-([A-Z]{2})-Chirp3-HD-([A-Za-z]+)$/.exec(id);
+  if (chirp) {
+    const [, region, name] = chirp;
+    const accent = region === 'GB' ? 'UK' : region;
+    return `Chirp 3 · ${name}${region === 'US' ? '' : ` (${accent})`}`;
+  }
+  return id.split(',').map(part => {
+    const [voice, weight] = part.trim().split(':');
+    const name = /^[a-z]{2}_/.test(voice)
+      ? voice.slice(3).replace(/_/g, ' ').replace(/\b\w/g, char => char.toUpperCase())
+      : voice;
+    return weight ? `${name} ${weight}%` : name;
+  }).join(' · ');
+}
+
 function greeting() {
   const hour = new Date().getHours();
   return hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
@@ -173,7 +189,7 @@ export function TalkView(props: Props) {
         {!docked ? <div className="talk-hero">
           <div className="talk-greeting">
             <h1>{greeting()}</h1>
-            <p>Ask anything, or try a shortcut.</p>
+            <p>{props.voiceLabel ? formatVoiceLabel(props.voiceLabel) : 'Ask anything, or try a shortcut.'}</p>
             {props.nextGlance && <button type="button" className="glance-pill" onClick={props.onOpenSchool}>
               <span className="glance-dot" aria-hidden="true" />
               <span className="glance-text">{props.nextGlance.label}</span>

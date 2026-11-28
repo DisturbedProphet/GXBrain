@@ -18,7 +18,7 @@ echo "[GXBrain GX10] Building mobile PWA frontend..."
   if [ ! -d node_modules ]; then
     npm ci --no-audit --no-fund || npm install --no-audit --no-fund
   fi
-  npm run build
+  VITE_BACKEND_MODE=1 npm run build
 )
 
 echo "[GXBrain GX10] Preparing remote directories on $GX10_HOST..."

@@ -32,6 +32,7 @@ export function MeterBars() {
 
 interface HeaderProps {
   tab: TabId;
+  engine?: string;
   status: { label: string; tone: 'ok' | 'warn' | 'danger' | 'checking' };
   activity?: 'listening' | 'speaking';
   syncing: boolean;
@@ -40,7 +41,7 @@ interface HeaderProps {
   onRefreshSchool: () => void;
 }
 
-export function Header({ tab, status, activity, syncing, onActivity, onNew, onRefreshSchool }: HeaderProps) {
+export function Header({ tab, engine = 'Haiku 5.5', status, activity, syncing, onActivity, onNew, onRefreshSchool }: HeaderProps) {
   const pill = useRef<HTMLButtonElement>(null);
   const contents = useRef<HTMLSpanElement>(null);
   const label = activity === 'listening' ? 'Listening' : activity === 'speaking' ? 'Speaking' : status.label;
@@ -57,7 +58,7 @@ export function Header({ tab, status, activity, syncing, onActivity, onNew, onRe
   return (
     <header className="header">
       <div className="header-row">
-        {tab === 'talk' ? <div className="header-brand"><Emblem /><strong>GXBrain</strong><span>Haiku 5.5</span></div>
+        {tab === 'talk' ? <div className="header-brand"><Emblem /><strong>GXBrain</strong><span>{engine}</span></div>
           : <h1>{tab === 'lights' ? 'Lights' : tab === 'school' ? 'School' : 'Memory'}</h1>}
         <button ref={pill} className="activity-pill" data-tone={status.tone} onClick={onActivity}
           aria-label={activity === 'speaking' ? 'Stop speech' : activity === 'listening' ? 'Listening, go to Talk' : label}>

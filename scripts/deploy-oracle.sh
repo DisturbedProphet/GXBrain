@@ -50,7 +50,7 @@ mkdir -p "$workdir/frontend/dist"
       npm install --no-audit --no-fund --no-package-lock
     fi
   fi
-  npm run build -- --outDir "$workdir/frontend/dist" --emptyOutDir
+  VITE_BACKEND_MODE=1 npm run build -- --outDir "$workdir/frontend/dist" --emptyOutDir
 )
 
 COPYFILE_DISABLE=1 tar -czf "$workdir/release.tar.gz" \

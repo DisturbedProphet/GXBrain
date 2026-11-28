@@ -1,16 +1,22 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { CSSProperties, FormEvent } from 'react';
-import { Activity, Bluetooth, Brain, Check, ChevronDown, CircleX, History, Play, Plus, RefreshCw, Search, ShieldCheck, Square, Trash2 } from 'lucide-react';
+import { Activity, Bluetooth, Brain, Check, ChevronDown, CircleX, Download, Eye, EyeOff, History, Play, Plus, RefreshCw, Search, ShieldCheck, Square, Trash2, Upload } from 'lucide-react';
 import {
   addKnowledge, clearAllHistory, deleteHistoryTurn, deleteKnowledge, fetchHistory,
   fetchKnowledge, fetchSettings, fetchStatus, fetchVoices, patchSettings, synthesizeTts, unlockSealedSecrets,
 } from '../lib/api';
+import { CHIRP3_VOICES, resolveChirp3Voice, synthesizeChirp3, testChirpTtsKey } from '../lib/chirpTts';
+import { normalizeFolUrl, testFolConnection } from '../lib/folClient';
+import { testGeminiKey } from '../lib/geminiAgent';
+import { DEFAULT_GEMINI_MODEL, DEFAULT_PERSONA, GEMINI_MODELS, isStaticMode } from '../lib/staticConfig';
 import { lightTransport } from '../lib/keepsmile';
 import { useVault, vault } from '../lib/vault';
 import type { HistoryTurn, SettingsData, SystemStatus, VaultHistoryTurn, VoiceInfo } from '../lib/types';
 import '../styles/views.css';
 
 export interface MemoryViewProps {
+  initialSection?: 'Status' | 'History';
+  onCredentialsChanged: () => void;
   onToast: (msg: string, tone?: 'info' | 'error') => void;
   onVoiceChanged?: (voice: string, speed: number) => void;
   mustUnlock: boolean;
@@ -33,6 +39,7 @@ const speedMax = 1.35;
 const speedText = (speed: number) => `${speed.toFixed(2)}×`;
 
 function initialTab(): Segment {
+  if (isStaticMode()) return 'Facts';
   try {
     const saved = localStorage.getItem('gxbrain.memory.segment');
     return tabs.find(tab => tab === saved) ?? 'Facts';
@@ -363,6 +370,7 @@ function ConversationHistory({ onToast, encrypted }: MemoryDataProps) {
 }
 
 function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps & Pick<MemoryViewProps, 'onVoiceChanged'>) {
+  const staticMode = isStaticMode();
   const [settings, setSettings] = useState<SettingsData>();
   const [voices, setVoices] = useState<VoiceInfo[]>([]);
   const [accent, setAccent] = useState('');
@@ -375,15 +383,21 @@ function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps &
   const lifecycle = useRef(0);
   const audio = useRef<AudioContext | undefined>(undefined);
   const savingRef = useRef(false);
+  const previewRequest = useRef<AbortController | null>(null);
 
   async function load() {
     const at = lifecycle.current;
     setFailed(false);
     try {
-      const [preferences, catalog] = await Promise.all([encrypted ? vault.getSettings() : fetchSettings(), fetchVoices()]);
+      const [stored, catalog] = staticMode
+        ? [vault.getSettings(), CHIRP3_VOICES] as const
+        : await Promise.all([encrypted ? vault.getSettings() : fetchSettings(), fetchVoices().then(result => result.voices)]);
+      const preferences = staticMode
+        ? { ...stored, kokoro_voice: resolveChirp3Voice(stored.kokoro_voice), persona: stored.persona.trim() || DEFAULT_PERSONA }
+        : stored;
       if (at !== lifecycle.current) return;
       setSettings(preferences);
-      setVoices(catalog.voices);
+      setVoices(catalog);
       setSpeed(preferences.kokoro_speed);
       setPersona(preferences.persona);
     } catch {
@@ -392,6 +406,8 @@ function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps &
   }
 
   function stopAudio() {
+    previewRequest.current?.abort();
+    previewRequest.current = null;
     const context = audio.current;
     audio.current = undefined;
     if (context && context.state !== 'closed') void context.close().catch(() => {});
@@ -428,7 +444,9 @@ function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps &
         onVoiceChanged?.(updated.kokoro_voice, updated.kokoro_speed);
       }
       if (at !== lifecycle.current) return;
-      setSettings(updated);
+      setSettings(staticMode ? {
+        ...updated, kokoro_voice: resolveChirp3Voice(updated.kokoro_voice), persona: updated.persona.trim() || DEFAULT_PERSONA,
+      } : updated);
       if (patch.kokoro_speed !== undefined) setSpeed(updated.kokoro_speed);
       if (message) onToast(message);
     } catch {
@@ -448,6 +466,13 @@ function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps &
       setPlaying(undefined);
       return;
     }
+    const { gcpTtsApiKey } = vault.getCredentials();
+    if (staticMode && !gcpTtsApiKey.trim()) {
+      onToast('Add your Google Cloud TTS key in Status to preview Chirp 3 voices', 'error');
+      return;
+    }
+    const controller = new AbortController();
+    previewRequest.current = controller;
     let context: AudioContext | undefined;
     try {
       context = new AudioContext();
@@ -455,9 +480,13 @@ function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps &
       setPlaying({ voice, loading: true });
       // Unlock Safari audio while the click still has user activation.
       const resume = context.resume();
-      const [, wav] = await Promise.all([resume, synthesizeTts("Hi, I'm GXBrain. Here's how I sound.", voice, speed)]);
+      const text = "Hi, I'm GXBrain. Here's how I sound.";
+      const synthesis = staticMode ? synthesizeChirp3(text, {
+        apiKey: gcpTtsApiKey, voice, speed, signal: controller.signal,
+      }).then(result => result.buffer) : synthesizeTts(text, voice, speed);
+      const [, bytes] = await Promise.all([resume, synthesis]);
       if (audio.current !== context) return;
-      const buffer = await context.decodeAudioData(wav);
+      const buffer = await context.decodeAudioData(bytes);
       if (audio.current !== context) return;
       const source = context.createBufferSource();
       source.buffer = buffer;
@@ -469,11 +498,11 @@ function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps &
       };
       source.start();
       setPlaying({ voice, loading: false });
-    } catch {
-      if (context && audio.current !== context) return;
+    } catch (error) {
+      if (controller.signal.aborted || (context && audio.current !== context)) return;
       stopAudio();
       setPlaying(undefined);
-      onToast("Couldn't play the voice preview", 'error');
+      onToast(staticMode && error instanceof Error ? error.message : "Couldn't play the voice preview", 'error');
     }
   }
 
@@ -489,9 +518,16 @@ function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps &
     if (value !== settings?.kokoro_speed) void save({ kokoro_speed: value });
   }
 
+  function savePersona(value: string) {
+    setPersona(value);
+    void save({ persona: value }, value === DEFAULT_PERSONA ? 'Default persona restored' : 'Persona saved');
+  }
+
   return <div className="gxv-stack">
+    {staticMode && <GeminiModelPicker onToast={onToast} />}
     <section>
-      <h2>Kokoro voices</h2>
+      <h2>{staticMode ? 'Chirp 3: HD voices' : 'Kokoro voices'}</h2>
+      {staticMode && <p className="gxv-caption">1M free chars/mo via Google Cloud TTS</p>}
       <div className="gxv-voice-filters">
         <div className="gxv-select">
           <select aria-label="Filter voices by accent" value={accent} onChange={event => setAccent(event.target.value)}>
@@ -518,13 +554,13 @@ function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps &
               <span>
                 <strong>{voice.name}</strong>
                 <span className="gxv-wrap gxv-caption">
-                  <span className="gxv-mono">{voice.id.includes(',')
+                  {!staticMode && <span className="gxv-mono">{voice.id.includes(',')
                     ? voice.id.split(',').map(part => {
                         const [vid, w] = part.split(':');
                         const label = vid.includes('_') ? vid.slice(3).replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) : vid;
                         return w ? `${label} ${w}%` : label;
                       }).join(' · ')
-                    : voice.id}</span>
+                    : voice.id}</span>}
                   <span className="gxv-badge">{[voice.accent, voice.gender].filter(Boolean).join(' · ')}</span>
                 </span>
               </span>
@@ -560,21 +596,268 @@ function VoiceSettings({ onToast, onVoiceChanged, encrypted }: MemoryDataProps &
     </section>
     <form className="gxv-card gxv-stack" onSubmit={(event: FormEvent) => {
       event.preventDefault();
-      void save({ persona }, 'Persona saved');
+      savePersona(staticMode ? persona.trim() || DEFAULT_PERSONA : persona);
     }}>
       <label htmlFor="gxv-persona"><strong>Persona</strong></label>
-      <textarea id="gxv-persona" rows={5} value={persona} onChange={event => setPersona(event.target.value)} />
-      <button className="gxv-button" disabled={saving || persona === settings.persona}>Save persona</button>
+      <textarea id="gxv-persona" rows={5} value={persona} placeholder={staticMode ? DEFAULT_PERSONA : undefined}
+        onChange={event => setPersona(event.target.value)} />
+      <div className="gxv-wrap">
+        <button className="gxv-button" disabled={saving || persona === settings.persona}>Save persona</button>
+        {staticMode && (persona !== DEFAULT_PERSONA || settings.persona !== DEFAULT_PERSONA) &&
+          <button type="button" className="gxv-button" disabled={saving} onClick={() => {
+            if (settings.persona === DEFAULT_PERSONA) setPersona(DEFAULT_PERSONA);
+            else savePersona(DEFAULT_PERSONA);
+          }}>Reset to default</button>}
+      </div>
     </form>
   </div>;
 }
 
-type StatusProps = Pick<MemoryViewProps, 'onOpenVault' | 'onLockVault' | 'onSecretsUnlocked' | 'onToast'>;
+function GeminiModelPicker({ onToast }: Pick<MemoryViewProps, 'onToast'>) {
+  useVault();
+  const saved = vault.getCredentials().geminiModel || DEFAULT_GEMINI_MODEL;
+  const known = GEMINI_MODELS.some(model => model.id === saved);
+  const [custom, setCustom] = useState(!known);
+  const [draft, setDraft] = useState(known ? '' : saved);
+  const [saving, setSaving] = useState(false);
+
+  async function save(model: string) {
+    setSaving(true);
+    try {
+      await vault.updateCredentials({ geminiModel: model });
+      setCustom(!GEMINI_MODELS.some(item => item.id === model));
+      onToast('AI model saved');
+    } catch {
+      onToast('Couldn’t save the AI model', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <form className="gxv-card gxv-stack" onSubmit={event => {
+    event.preventDefault();
+    if (!saving && draft.trim()) void save(draft.trim());
+  }}>
+    <label htmlFor="gxv-ai-model"><strong>AI Model</strong></label>
+    <div className="gxv-select">
+      <select id="gxv-ai-model" value={custom || !known ? 'custom' : saved} disabled={saving}
+        onChange={event => {
+          const value = event.target.value;
+          if (value === 'custom') setCustom(true);
+          else void save(value);
+        }}>
+        {GEMINI_MODELS.map(model => <option key={model.id} value={model.id}>{model.name} · {model.tag}</option>)}
+        <option value="custom">Custom…</option>
+      </select>
+      <ChevronDown size={16} aria-hidden="true" />
+    </div>
+    {(custom || !known) && <>
+      <label htmlFor="gxv-custom-model">Custom model ID</label>
+      <div className="gxv-input-row">
+        <input id="gxv-custom-model" value={draft} onChange={event => setDraft(event.target.value)}
+          autoCapitalize="none" spellCheck={false} placeholder="gemini-…" required />
+        <button className="gxv-button" disabled={saving || !draft.trim()}>Save</button>
+      </div>
+    </>}
+  </form>;
+}
+
+function SecretInput({ id, label, value, onChange }: {
+  id: string; label: string; value: string; onChange: (value: string) => void;
+}) {
+  const [visible, setVisible] = useState(false);
+  return <>
+    <label htmlFor={id}>{label}</label>
+    <div className="gxv-input-row">
+      <input id={id} type={visible ? 'text' : 'password'} value={value} onChange={event => onChange(event.target.value)}
+        autoComplete="off" autoCapitalize="none" spellCheck={false} />
+      <button type="button" className="gxv-icon-button" aria-label={`${visible ? 'Hide' : 'Show'} ${label}`}
+        onClick={() => setVisible(value => !value)}>
+        {visible ? <EyeOff size={18} /> : <Eye size={18} />}
+      </button>
+    </div>
+  </>;
+}
+
+type ConnectionCheck = { ok: boolean; error?: string };
+type ConnectionField = 'geminiApiKey' | 'gcpTtsApiKey' | 'folUrl' | 'folToken';
+type ConnectionTest = Exclude<ConnectionField, 'folToken'>;
+type TestState = ConnectionCheck | 'pending';
+
+function ApiConnections({ onToast, onCredentialsChanged }: Pick<MemoryViewProps, 'onToast' | 'onCredentialsChanged'>) {
+  const [draft, setDraft] = useState(() => vault.getCredentials());
+  const [tests, setTests] = useState<Partial<Record<ConnectionTest, TestState>>>({});
+  const [saving, setSaving] = useState(false);
+  const requests = useRef<Partial<Record<ConnectionTest, AbortController>>>({});
+
+  useEffect(() => () => {
+    for (const request of Object.values(requests.current)) request.abort();
+  }, []);
+
+  function change(field: ConnectionField, value: string) {
+    const test = field === 'folToken' ? 'folUrl' : field;
+    requests.current[test]?.abort();
+    setTests(current => ({ ...current, [test]: undefined }));
+    setDraft(current => ({ ...current, [field]: value }));
+  }
+
+  async function test(field: ConnectionTest, check: (signal: AbortSignal) => Promise<ConnectionCheck>) {
+    requests.current[field]?.abort();
+    const controller = new AbortController();
+    requests.current[field] = controller;
+    setTests(current => ({ ...current, [field]: 'pending' }));
+    let result: ConnectionCheck;
+    try {
+      result = await check(controller.signal);
+    } catch (error) {
+      result = { ok: false, error: error instanceof Error ? error.message : 'Connection failed.' };
+    }
+    if (controller.signal.aborted) return;
+    delete requests.current[field];
+    setTests(current => ({ ...current, [field]: result }));
+  }
+
+  function controls(field: ConnectionTest, label: string, enabled: boolean, check: (signal: AbortSignal) => Promise<ConnectionCheck>) {
+    const result = tests[field];
+    return <div className="gxv-wrap">
+      <button type="button" className="gxv-button" aria-label={`Test ${label}`}
+        disabled={!enabled || result === 'pending'} onClick={() => void test(field, check)}>
+        {result === 'pending' ? 'Testing…' : 'Test'}
+      </button>
+      {result && result !== 'pending' && <span className="gxv-caption gxv-connection-result" role="status"
+        data-tone={result.ok ? 'ok' : 'error'}>{result.ok ? '✓ Connected' : result.error || 'Connection failed.'}</span>}
+    </div>;
+  }
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    const { geminiApiKey, gcpTtsApiKey, folUrl, folToken } = draft;
+    setSaving(true);
+    try {
+      const saved = await vault.updateCredentials({
+        geminiApiKey, gcpTtsApiKey, folUrl: folUrl.trim() ? normalizeFolUrl(folUrl) : '', folToken,
+      });
+      setDraft(saved);
+      onCredentialsChanged();
+      onToast('Keys saved in the vault');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : 'Couldn’t save keys', 'error');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <form className="gxv-card gxv-stack gxv-connections" onSubmit={save} autoComplete="off">
+    <div><h2>API &amp; Connections</h2><p className="gxv-caption">Encrypted in Vault</p></div>
+    <fieldset disabled={saving}>
+      <SecretInput id="gxv-gemini-key" label="Gemini API Key" value={draft.geminiApiKey}
+        onChange={value => change('geminiApiKey', value)} />
+      <div className="gxv-wrap">
+        <a className="gxv-button" href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Google AI Studio</a>
+        {controls('geminiApiKey', 'Gemini API key', Boolean(draft.geminiApiKey.trim()),
+          signal => testGeminiKey(draft.geminiApiKey, vault.getCredentials().geminiModel, signal))}
+      </div>
+    </fieldset>
+    <fieldset disabled={saving}>
+      <SecretInput id="gxv-chirp-key" label="Google Cloud TTS API Key" value={draft.gcpTtsApiKey}
+        onChange={value => change('gcpTtsApiKey', value)} />
+      <p className="gxv-caption">Chirp 3: HD · 1M free chars/mo</p>
+      <div className="gxv-wrap">
+        <a className="gxv-button" href="https://console.cloud.google.com/apis/library/texttospeech.googleapis.com"
+          target="_blank" rel="noreferrer">Google Cloud Console</a>
+        {controls('gcpTtsApiKey', 'Google Cloud TTS API key', Boolean(draft.gcpTtsApiKey.trim()),
+          signal => testChirpTtsKey(draft.gcpTtsApiKey, signal))}
+      </div>
+    </fieldset>
+    <fieldset disabled={saving}>
+      <label htmlFor="gxv-fol-url">FanshaweOnline Server (Optional)</label>
+      <input type="url" id="gxv-fol-url" value={draft.folUrl} placeholder="https://…"
+        autoComplete="off" autoCapitalize="none" spellCheck={false} onChange={event => change('folUrl', event.target.value)} />
+      <SecretInput id="gxv-fol-token" label="Pairing Token" value={draft.folToken}
+        onChange={value => change('folToken', value)} />
+      {controls('folUrl', 'FanshaweOnline connection', Boolean(draft.folUrl.trim() && draft.folToken.trim()), signal => testFolConnection(draft, signal))}
+    </fieldset>
+    <button className="gxv-button gxv-primary" disabled={saving}>{saving ? 'Saving…' : 'Save keys'}</button>
+  </form>;
+}
+
+function VaultBackup({ onToast, onImported }: Pick<MemoryViewProps, 'onToast'> & { onImported: () => void }) {
+  const { phase } = useVault();
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [file, setFile] = useState<File>();
+  const [busy, setBusy] = useState(false);
+
+  async function exportBackup() {
+    setBusy(true);
+    try {
+      const backup = await vault.exportBackup();
+      const json = JSON.stringify(backup);
+      if (window.gxbrainNative?.shareVaultBackup) {
+        await window.gxbrainNative.shareVaultBackup(json);
+        return;
+      }
+      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `gxbrain-vault-${backup.exported_at.slice(0, 10)}.json`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : 'Couldn’t export the vault.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importBackup(selected: File) {
+    setBusy(true);
+    try {
+      await vault.importBackup(JSON.parse(await selected.text()));
+      setFile(undefined);
+      onImported();
+      onToast('Backup imported. Unlock it with its passphrase.');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : 'Couldn’t import the vault.', 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <section className="gxv-card gxv-stack">
+    <div><h2>Encrypted Vault Backup</h2><p className="gxv-caption">Keep your passphrase to unlock the backup on another device.</p></div>
+    <div className="gxv-wrap">
+      <button type="button" className="gxv-button" disabled={busy || !['locked', 'unlocked'].includes(phase)}
+        onClick={() => void exportBackup()}><Download size={16} /> Export .json</button>
+      <button type="button" className="gxv-button" disabled={busy || phase === 'checking'}
+        onClick={() => fileInput.current?.click()}><Upload size={16} /> Import .json</button>
+      <input hidden ref={fileInput} type="file" accept="application/json,.json" aria-label="Choose encrypted vault backup"
+        onChange={event => {
+          setFile(event.target.files?.[0]);
+          event.target.value = '';
+        }} />
+    </div>
+    {file && <div className="gxv-stack">
+      <p>Replace the vault on this device with <strong>{file.name}</strong>? Import requires the backup’s passphrase.</p>
+      <div className="gxv-wrap">
+        <button type="button" className="gxv-button gxv-primary" disabled={busy} onClick={() => void importBackup(file)}>
+          {busy ? 'Importing…' : 'Replace vault'}
+        </button>
+        <button type="button" className="gxv-button" disabled={busy} onClick={() => setFile(undefined)}>Cancel</button>
+      </div>
+    </div>}
+  </section>;
+}
+
+type StatusProps = Pick<MemoryViewProps, 'onOpenVault' | 'onLockVault' | 'onSecretsUnlocked' | 'onToast' | 'onCredentialsChanged'>;
 type NativeBluetooth = Awaited<ReturnType<NonNullable<Window['gxbrainNative']>['bluetoothStatus']>>;
 
-function ServiceStatus({ onOpenVault, onLockVault, onSecretsUnlocked, onToast }: StatusProps) {
+function ServiceStatus({ onOpenVault, onLockVault, onSecretsUnlocked, onToast, onCredentialsChanged }: StatusProps) {
+  const staticMode = isStaticMode();
   const { phase } = useVault();
-  const transport = lightTransport.getTransportInfo();
+  const [transport, setTransport] = useState(() => lightTransport.getTransportInfo());
   const [bluetooth, setBluetooth] = useState<NativeBluetooth>();
   const [passphrase, setPassphrase] = useState('');
   const [secretError, setSecretError] = useState('');
@@ -588,10 +871,15 @@ function ServiceStatus({ onOpenVault, onLockVault, onSecretsUnlocked, onToast }:
   async function refresh() {
     const id = ++request.current;
     setLoading(true);
+    setTransport(lightTransport.getTransportInfo());
     if (typeof window.gxbrainNative?.bluetoothStatus === 'function') {
       void window.gxbrainNative.bluetoothStatus().then(value => {
         if (id === request.current) setBluetooth(value);
       }).catch(() => {});
+    }
+    if (staticMode) {
+      setLoading(false);
+      return;
     }
     try {
       const result = await fetchStatus();
@@ -653,6 +941,47 @@ function ServiceStatus({ onOpenVault, onLockVault, onSecretsUnlocked, onToast }:
     </button>}
   </div>;
 
+  const bluetoothValue = transport.label
+    + (transport.mode === 'web-ble' && transport.paired ? ' · Paired' : '')
+    + (transport.mode === 'native' && bluetooth ? ({
+      poweredOn: ` · ${bluetooth.connectedDevice ?? 'Ready'}`, poweredOff: ' · Off',
+      unauthorized: ' · Permission needed', unsupported: ' · Unavailable', unknown: '',
+    }[bluetooth.state]) : '');
+  const bluetoothRow = <div className="gxv-security-row">
+    <span className="gxv-security-badge"><Bluetooth size={19} aria-hidden="true" /></span>
+    <div><strong>Phone Bluetooth</strong><p className="gxv-caption">{bluetoothValue}</p></div>
+  </div>;
+
+  if (staticMode) {
+    const { geminiApiKey, geminiModel, gcpTtsApiKey, folUrl, folToken } = vault.getCredentials();
+    const { kokoro_voice, kokoro_speed } = vault.getSettings();
+    const voice = CHIRP3_VOICES.find(item => item.id === resolveChirp3Voice(kokoro_voice))?.name ?? resolveChirp3Voice(kokoro_voice).split('-').at(-1);
+    const unlocked = phase === 'unlocked';
+    const folConnected = Boolean(folUrl && folToken);
+    const bluetoothReady = bluetooth?.state === 'poweredOn' || (transport.mode === 'web-ble' && transport.paired);
+    return <div className="gxv-stack gxv-static-status">
+      <section className="gxv-card gxv-security">{vaultRow}{bluetoothRow}</section>
+      {unlocked && <ApiConnections onToast={onToast} onCredentialsChanged={onCredentialsChanged} />}
+      <VaultBackup onToast={onToast} onImported={() => {
+        onLockVault();
+        onCredentialsChanged();
+        onOpenVault();
+      }} />
+      <StatusRows rows={[
+        { id: 'gemini', name: 'Gemini AI', tone: geminiApiKey ? 'ok' : 'warn',
+          value: geminiApiKey ? geminiModel || DEFAULT_GEMINI_MODEL : 'Add API key' },
+        { id: 'chirp', name: 'Chirp 3: HD TTS', tone: gcpTtsApiKey ? 'ok' : 'warn',
+          value: gcpTtsApiKey ? `${voice} · ${speedText(kokoro_speed)}` : 'Add GCP TTS key' },
+        { id: 'vault', name: 'Local E2EE Vault', tone: unlocked ? 'ok' : 'warn', value: unlocked
+          ? `AES-256-GCM · IndexedDB · ${vault.getFacts().length} facts · ${vault.getHistory().length} turns`
+          : phase === 'uninitialized' ? 'Set up vault' : phase === 'checking' ? 'Checking…' : 'Locked' },
+        { id: 'bluetooth', name: 'Phone Bluetooth', tone: bluetoothReady ? 'ok' : 'neutral', value: bluetoothValue },
+        { id: 'fol', name: 'FanshaweOnline', tone: folConnected ? 'ok' : 'neutral',
+          value: folConnected ? 'Connection configured' : 'Optional · Not connected' },
+      ]} />
+    </div>;
+  }
+
   if (!status) return <div className="gxv-stack"><section className="gxv-card gxv-security">{vaultRow}</section>
     {failed ? <LoadError message="Couldn’t load service status." retry={refresh} />
     : <p className="gxv-muted" role="status">Checking services…</p>}</div>;
@@ -693,15 +1022,7 @@ function ServiceStatus({ onOpenVault, onLockVault, onSecretsUnlocked, onToast }:
     </section>
     <section className="gxv-card gxv-security">
       {vaultRow}
-      <div className="gxv-security-row">
-        <span className="gxv-security-badge"><Bluetooth size={19} aria-hidden="true" /></span>
-        <div><strong>Phone Bluetooth</strong>
-          <p className="gxv-caption">{transport.label}
-            {transport.mode === 'web-ble' && transport.paired && ' · Paired'}
-            {transport.mode === 'native' && bluetooth && ({ poweredOn: ` · ${bluetooth.connectedDevice ?? 'Ready'}`, poweredOff: ' · Off', unauthorized: ' · Permission needed', unsupported: ' · Unavailable', unknown: '' }[bluetooth.state])}
-          </p>
-        </div>
-      </div>
+      {bluetoothRow}
       {status.e2ee?.secrets_sealed && <div className="gxv-security-secrets">
         <strong>Sealed Secrets</strong>
         {status.e2ee.secrets_unlocked ? <p className="gxv-caption">Unlocked on server</p> :
@@ -716,26 +1037,32 @@ function ServiceStatus({ onOpenVault, onLockVault, onSecretsUnlocked, onToast }:
           </form>}
       </div>}
     </section>
-    <div className="gxv-card gxv-list">
-      {rows.map(row => <div className="gxv-list-row gxv-status-row" tabIndex={-1} id={`gxv-service-${row.id}`} key={row.id}>
-        <span className="gxv-dot" data-tone={row.tone} /><strong>{row.name}</strong>
-        <span className="gxv-status-value" data-tone={row.tone}>{row.value}</span>
-      </div>)}
-    </div>
+    <StatusRows rows={rows} />
     <p className="gxv-caption">Version <span className="gxv-mono">{status.version}</span></p>
   </div>;
 }
 
-export function MemoryView({ onToast, onVoiceChanged, mustUnlock, onOpenVault, onLockVault, onSecretsUnlocked }: MemoryViewProps) {
+function StatusRows({ rows }: { rows: { id: string; name: string; tone: string; value: string }[] }) {
+  return <div className="gxv-card gxv-list">
+    {rows.map(row => <div className="gxv-list-row gxv-status-row" tabIndex={-1} id={`gxv-service-${row.id}`} key={row.id}>
+      <span className="gxv-dot" data-tone={row.tone} /><strong>{row.name}</strong>
+      <span className="gxv-status-value" data-tone={row.tone}>{row.value}</span>
+    </div>)}
+  </div>;
+}
+
+export function MemoryView({ initialSection, onToast, onVoiceChanged, mustUnlock, onOpenVault, onLockVault,
+  onSecretsUnlocked, onCredentialsChanged }: MemoryViewProps) {
   const { phase } = useVault();
   const encrypted = phase === 'unlocked';
   const showData = encrypted || (!mustUnlock && (phase === 'uninitialized' || phase === 'unavailable'));
-  const [tab, setTab] = useState(initialTab);
+  const [tab, setTab] = useState(() => initialSection ?? initialTab());
   const index = tabs.indexOf(tab);
 
   function select(next: Segment) {
     if (next !== tab && Reflect.has(HTMLInputElement.prototype, 'switch')) document.getElementById('app-haptic')?.click();
     setTab(next);
+    if (isStaticMode()) return;
     try {
       localStorage.setItem('gxbrain.memory.segment', next);
     } catch {
@@ -761,7 +1088,7 @@ export function MemoryView({ onToast, onVoiceChanged, mustUnlock, onOpenVault, o
       </div>
     </div>
     <div className="gxv-memory-panel" role="tabpanel" id={`gxv-memory-panel-${tab}`} aria-labelledby={`gxv-memory-tab-${tab}`}>
-      {tab === 'Status' ? <ServiceStatus {...{ onOpenVault, onLockVault, onSecretsUnlocked, onToast }} /> :
+      {tab === 'Status' ? <ServiceStatus {...{ onOpenVault, onLockVault, onSecretsUnlocked, onToast, onCredentialsChanged }} /> :
         showData ? <Fragment key={encrypted ? 'vault' : 'legacy'}>
           {tab === 'Facts' && <Facts onToast={onToast} encrypted={encrypted} />}
           {tab === 'History' && <ConversationHistory onToast={onToast} encrypted={encrypted} />}

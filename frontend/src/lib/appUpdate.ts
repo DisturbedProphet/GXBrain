@@ -21,7 +21,7 @@ export function watchAppUpdates() {
     }
     checking = true;
     try {
-      const response = await fetch('/version.json', { cache: 'no-store' });
+      const response = await fetch('./version.json', { cache: 'no-store' });
       if (!response.ok) return;
       const data: { version?: string; hash?: string } = await response.json();
       const next = data.version ?? data.hash;

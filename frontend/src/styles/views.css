@@ -921,3 +921,24 @@
 .gxv-security-secrets { padding-block: 12px; }
 .gxv .gxv-security-secrets .gxv-form { margin-top: 8px; }
 .gxv .gxv-secrets-error { color: var(--danger); }
+
+.gxv .gxv-connections fieldset {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 12px 0 0;
+  border: 0;
+  border-top: 1px solid var(--gxv-line);
+}
+
+.gxv .gxv-connections label { font-weight: 600; }
+.gxv .gxv-connection-result[data-tone="ok"] { color: var(--gxv-ice); }
+.gxv .gxv-static-status .gxv-status-row {
+  grid-template-columns: auto minmax(0, 1fr);
+  row-gap: 2px;
+}
+.gxv .gxv-static-status .gxv-status-value {
+  grid-column: 2;
+  text-align: start;
+}

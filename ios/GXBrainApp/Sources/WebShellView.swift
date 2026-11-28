@@ -187,6 +187,31 @@ final class WebShellController: UIViewController, WKNavigationDelegate, WKUIDele
         decisionHandler(frame.isMainFrame && matchesOrigin(origin) && type == .microphone ? .grant : .deny)
     }
 
+    private func shareVaultBackup(_ json: String, completion: @escaping (Bool, String?) -> Void) {
+        guard presentedViewController == nil else {
+            completion(false, "Close the open sheet before exporting another backup.")
+            return
+        }
+
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = directory.appendingPathComponent("gxbrain-vault.json")
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            try Data(json.utf8).write(to: file, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: directory)
+            completion(false, "Couldn’t prepare the encrypted backup.")
+            return
+        }
+
+        let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { _, completed, _, error in
+            try? FileManager.default.removeItem(at: directory)
+            completion(completed, error == nil ? nil : "Couldn’t share the encrypted backup.")
+        }
+        present(sheet, animated: true)
+    }
+
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         let frame = message.frameInfo
         guard frame.isMainFrame, matchesOrigin(frame.securityOrigin),
@@ -217,6 +242,12 @@ final class WebShellController: UIViewController, WKNavigationDelegate, WKUIDele
             Self.lights.send(frames, prefix: prefix?.isEmpty == false ? prefix : nil) { resolve($0) }
         case "bluetoothStatus":
             Self.lights.status { resolve($0) }
+        case "shareVaultBackup":
+            guard params.count == 1, let json = params.first as? String else {
+                resolve(false, error: "Missing encrypted backup.")
+                return
+            }
+            shareVaultBackup(json) { completed, error in resolve(completed, error: error) }
         case "keychainGet", "keychainSet", "keychainDelete":
             guard let key = params.first as? String, !key.isEmpty else {
                 resolve(nil, error: "Missing Keychain key.")
@@ -279,6 +310,7 @@ final class WebShellController: UIViewController, WKNavigationDelegate, WKUIDele
                   return call('sendLightFrames', params);
                 },
                 bluetoothStatus: () => call('bluetoothStatus', []),
+                shareVaultBackup: json => call('shareVaultBackup', [json]),
                 keychainGet: key => call('keychainGet', [key]),
                 keychainSet: (key, value) => call('keychainSet', [key, value]),
                 keychainDelete: key => call('keychainDelete', [key])

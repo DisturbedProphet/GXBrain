@@ -247,7 +247,7 @@ export interface ChatStreamCallbacks {
   onError?: (message: string) => void;
 }
 
-export type VaultNamespace = 'facts' | 'history' | 'scenes' | 'settings';
+export type VaultNamespace = 'facts' | 'history' | 'scenes' | 'settings' | 'credentials';
 export interface CipherPacket { iv: string; ciphertext: string }
 export interface VaultItem extends CipherPacket { id: string; updated_at: string }
 export interface VaultMetaInput {
@@ -261,6 +261,21 @@ export type VaultMeta = { initialized: false } | (VaultMetaInput & {
   version: 1;
   updated_at: string;
 });
+
+export interface VaultCredentials {
+  geminiApiKey: string;
+  gcpTtsApiKey: string;
+  geminiModel: string;
+  folUrl: string;
+  folToken: string;
+}
+
+export interface VaultBackupPayload {
+  version: 1;
+  exported_at: string;
+  meta: Extract<VaultMeta, { initialized: true }>;
+  items: Array<VaultItem & { namespace: VaultNamespace }>;
+}
 
 export interface VaultHistoryTurn extends Omit<HistoryTurn, 'id' | 'mode'> {
   id: string;
@@ -294,6 +309,7 @@ export interface GXBrainNativeBridge {
     state: 'poweredOn' | 'poweredOff' | 'unauthorized' | 'unsupported' | 'unknown';
     connectedDevice?: string;
   }>;
+  shareVaultBackup?(json: string): Promise<boolean>;
   keychainGet(key: string): Promise<string | null>;
   keychainSet(key: string, value: string): Promise<boolean>;
   keychainDelete(key: string): Promise<boolean>;
